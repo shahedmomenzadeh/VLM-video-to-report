@@ -212,6 +212,8 @@ Corrected leaderboard (Tier J, s3): `qwen3vl-2b-grpo.s3` is rank 1
 deception rather than evidence of clinical quality.
 
 The quarantined `judgments-blind-visual1/` rows were included in the swap for
-local consistency but remain invalid for visual claims; see their `NOTE.md`.
+local consistency but remain invalid for visual claims; they are now archived
+under `archives/output-evaluation-legacy-2026-11-23/judgments-blind-visual1.tar.gz`
+and removed from `v21full`.
 The Kaggle run scripts were **not** swapped — they correctly load
 `Qwen/Qwen3-VL-4B-Instruct` and the GRPO checkpoint for future runs.

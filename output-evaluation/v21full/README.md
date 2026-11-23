@@ -147,13 +147,13 @@ output-evaluation/v21full/
 ├── comparisons.json                    # Machine-readable per-video aggregates and bootstrap CIs
 ├── judge_video_scores.jsonl            # 350 aggregated Tier J video evaluations (25 videos × 14 chains)
 ├── video_scores.jsonl                  # 350 aggregated Tier 0 deterministic video scores
-├── judgments/                          # 350 JSONL files containing all 11,886 chunk evaluations
-│   ├── PH_0001_2931_S2.hulumed-4b.s1.jsonl
-│   ├── PH_0001_2931_S2.hulumed-4b.s3.jsonl
-│   └── ... (350 files)
-└── judgments-blind-visual1/            # Quarantined legacy blind judge evaluations (rubric visual-1)
-    └── NOTE.md                         # Detailed documentation on gateway video blindness
+└── judgments/                          # 350 JSONL files containing all 11,886 chunk evaluations
+    ├── PH_0001_2931_S2.hulumed-4b.s1.jsonl
+    ├── PH_0001_2931_S2.hulumed-4b.s3.jsonl
+    └── ... (350 files)
 ```
+
+Invalid legacy `visual-1` blind-judge rows are not part of this release; they are archived separately for provenance only.
 
 ### Reproducing Aggregates & Contrasts
 To rebuild `summary.md` and `comparisons.json` from the raw judgment rows:

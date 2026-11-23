@@ -82,7 +82,8 @@ def upload_evaluation(api, repo: str, run_id: str = "v21full") -> None:
         repo_id=repo,
         repo_type="dataset",
         commit_message=f"Add Tier J visual-3 evaluation results ({run_id})",
-        ignore_patterns=["judgments-blind-visual1/judgments/*"],
+        # Never publish the invalid visual-1 quarantine, even if restored locally.
+        ignore_patterns=["judgments-blind-visual1/*"],
     )
     print(f"Evaluation uploaded in {time.time()-t0:.1f}s: {url}")
 
