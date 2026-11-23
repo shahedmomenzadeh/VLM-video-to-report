@@ -31,7 +31,9 @@ Individual stages (see sections below) can also be run by hand.
 
 ### 1. Segment videos with YOLO
 
-Place your segmentation model at `yolo-model/model.pt` and input videos under
+Place your segmentation model at `yolo-model/model.pt` — download the released
+checkpoint from the HF dataset at `yolo-model/model.pt` (see
+`docs/yolo-model.md`) — and input videos under
 `videos/<VIDEO_ID>/<VIDEO_ID>.mp4` —
 video/model/output folders are git-ignored (large + private). The
 `videos/README.md` dataset doc is not pushed (it lives next to the ignored data).
@@ -140,6 +142,7 @@ Method and prompt: `judgement_overview.md`. Full 25-video benchmark analysis:
 ### Model
 
 - Ultralytics YOLO **segmentation** (`yolo-model/model.pt`, git-ignored)
+- Weights: [yolo-model/model.pt on Hugging Face](https://huggingface.co/datasets/shahedm2001/cataract-video-to-report/blob/main/yolo-model/model.pt) (AGPL-3.0; checksum and class list in `docs/yolo-model.md`)
 - Classes (12): `Cannula`, `Cap-Cystotome`, `Cap-Forceps`, `Cornea`, `Forceps`,
   `I-A-Handpiece`, `Lens-Injector`, `Phaco-Handpiece`, `Primary-Knife`, `Pupil`,
   `Second-Instrument`, `Secondary-Knife`
@@ -160,7 +163,7 @@ Method and prompt: `judgement_overview.md`. Full 25-video benchmark analysis:
 │   └── evaluation/           # tiers: reliability, reference, judge, compile, viewer
 ├── judgement_overview.md   # judge method, prompt, and pipeline documentation
 ├── videos/                 # input videos, git-ignored
-├── yolo-model/             # model.pt, git-ignored
+├── yolo-model/             # model.pt, git-ignored (download from HF)
 ├── output-segmented/       # annotated outputs, git-ignored
 ├── output-instruments/     # raw/clean/chunk CSVs, git-ignored
 ├── output-teacher/         # clips/reports/memory snapshots, git-ignored
