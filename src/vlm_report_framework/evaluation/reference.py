@@ -61,11 +61,21 @@ def prf(pred: set[str], ref: set[str]) -> dict:
             "tp": tp, "n_pred": len(pred), "n_ref": len(ref)}
 
 
+_ROUGE_SCORER = None
+
+
+def _get_rouge_scorer():
+    global _ROUGE_SCORER
+    if _ROUGE_SCORER is None:
+        from rouge_score import rouge_scorer
+        _ROUGE_SCORER = rouge_scorer.RougeScorer(["rougeL"], use_stemmer=True)
+    return _ROUGE_SCORER
+
+
 def lexical(ref: str, hyp: str) -> dict:
     out: dict = {}
     try:
-        from rouge_score import rouge_scorer
-        s = rouge_scorer.RougeScorer(["rougeL"], use_stemmer=True)
+        s = _get_rouge_scorer()
         out["rougeL"] = round(s.score(ref, hyp)["rougeL"].fmeasure, 4)
     except Exception as e:
         out["rougeL_err"] = str(e)[:100]

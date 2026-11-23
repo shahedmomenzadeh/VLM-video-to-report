@@ -1,4 +1,4 @@
-"""Stage the cataract-video-to-report HF dataset (Part I modalities).
+"""Stage the cataract-video-to-report HF dataset (Part I, II, and III).
 
 Layout (repo: shahedm2001/cataract-video-to-report, public):
   videos/<VID>.mp4                        full surgeries (25)
@@ -7,7 +7,10 @@ Layout (repo: shahedm2001/cataract-video-to-report, public):
   instruments/<VID>_instruments_clean.csv per-frame clean detections
   instruments/<VID>_chunk_instruments.csv per-(chunk,class) tiers
   teacher_reports/<VID>_teacher_reports.jsonl  reference reports
+  teacher_reports/reports/                rendered per-chunk reports
   memory/<VID>_memory.jsonl               causal memory snapshots
+  output-candidates/<tag>/<setting>/      7 candidate model reports
+  output-evaluation/v21full/              visual-3 multimodal judge outputs
   chunks.parquet                          master chunk index (849 rows)
   chunk_instruments.parquet               chunk x class detail rows
   splits.json                             video-level train/val/test
@@ -44,28 +47,17 @@ def split_of(vid: str, all_vids: list[str]) -> str:
 CARD = """---
 license: other
 task_categories: [video-text-to-text]
-tags: [surgery, cataract, surgical-video, report-generation]
+tags: [surgery, cataract, surgical-video, report-generation, multimodal, evaluation, vlm]
 ---
 
-# cataract-video-to-report
+# Cataract Video-to-Report Benchmark
 
-Frozen video chunks of 25 cataract surgeries with phase timestamps,
-YOLO instrument detections, and teacher-VLM reference reports — the Part I
-dataset of the VLM-video-to-report framework
-(https://github.com/shahedmomenzadeh/VLM-video-to-report). Generated with
-pipeline v2.1 (time-blind prompts, code-rendered reports, slim causal
-memory).
+The definitive benchmark dataset and experimental outputs for end-to-end surgical report generation from video using Vision-Language Models (VLMs), as described in [VLM-video-to-report](https://github.com/shahedmomenzadeh/VLM-video-to-report).
 
-Each surgery is split into phase chunks. Every chunk has: the clip
-(`clips/`), phase label (`timelines/`), instrument tiers from a YOLO
-segmentation model (`instruments/`), and a teacher reference report with
-causal memory (`teacher_reports/`, `memory/`).
-
-`chunks.parquet` is the master index (one row per chunk); `splits.json`
-assigns whole videos to train/validation/test (no chunk leakage).
-Intended downstream use (not included here): run candidate VLMs on identical
-`clips/` under two context settings (video only; video + phase + instrument
-proposals) and score them against the teacher reports.
+This repository contains the complete three-tier corpus across **25 full-length intraoperative cataract surgery videos (~6.8 hours, 849 frozen clips)**:
+1. **Part I: Ground Truth & Teacher References:** Full surgical videos, frame-accurate clips, verified phase timelines, YOLO instrument detections, and teacher reference reports with causal working memory.
+2. **Part II: Candidate Model Outputs:** 11,886 clinical reports generated across **7 VLM architectures** under two experimental settings: **$s_1$ (unassisted, video only)** and **$s_3$ (assisted, video + phase + tiered instrument proposals)**.
+3. **Part III: Video-Grounded Multimodal Evaluation:** 11,886 independent clinical judgments scored by a vision-grounded LLM judge (`visual-3` rubric: 1 FPS frame sampling, verified phase, canonical 10-instrument vocabulary) with deterministic protocol verification.
 
 ## How this dataset was generated
 

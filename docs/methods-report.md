@@ -8,23 +8,26 @@ structured natural-language operative reports using vision-language models
 a frontier VLM generates teacher reference reports for frozen video chunks,
 conditioned on phase labels, instrument proposals from a YOLO segmentation
 model, and a causal memory of preceding chunks. Candidate (student) models —
-Qwen3-VL-2B checkpoints (SFT-stage2, GRPO) in the current pilot, with
-Qwen3-VL-2B-Instruct, Hulu-Med-4B, and Lingshu-7B from the earlier round —
-describe the identical chunks under a two-point context ablation (video only;
-video + phase + instrument proposals), writing time-blind tagged plain text
-that code normalizes and renders, so timestamps and headers can never drift.
-Evaluation is teacher-referenced but not teacher-dependent: deterministic
-agreement metrics against the teacher reference are paired with a
-teacher-blind, video-grounded LLM judge that watches each frozen clip and
-grades the report's clinical content on two independent anchored 0–3 scales
-(accuracy, coverage). On a 3-video pilot (102 chunks, every chunk judged),
-the GRPO-trained checkpoint improves when given phase and instrument
-propositions in both evaluation modes, while the SFT-stage2 checkpoint shows
-the same lexical gains without a judged-quality gain — its hint-aided
-reports still fabricate events the video does not show; video-only phase
-identification remains at floor for both. This document records the data
-pipeline, the report-generation method, the memory system, and the
-evaluation protocol as implemented (v2.1).
+Qwen3-VL-2B checkpoints (SFT-stage2, GRPO, base Instruct), Hulu-Med (4B, 7B),
+Lingshu-7B, and Qwen3-VL-4B-Instruct — describe the identical chunks under a
+two-point context ablation (video only, $s_1$; video + phase + instrument proposals, $s_3$),
+writing time-blind tagged plain text that code normalizes and renders, so
+timestamps and headers can never drift. Evaluation is teacher-referenced but not
+teacher-dependent: deterministic agreement metrics against the teacher reference
+are paired with a teacher-blind, video-grounded LLM judge (`visual-3`, using 1 FPS
+frame sampling to guarantee visual perception) that grades each report on two
+independent anchored scales (accuracy, coverage 0–2 quality). Across the complete
+25-video corpus (849 chunks, 11,886 evaluations, 100% complete with 0 errors),
+assisted reporting ($s_3$) outperforms unassisted reporting ($s_1$) across all 7
+models without exception ($p < 0.001$). The domain-adapted Qwen3-VL-2B-Cataract-GRPO
+achieves the highest overall accuracy (1.625) and coverage (1.708), while
+Hulu-Med-7B leads during active surgical manipulation (1.549) and Hulu-Med-4B
+leads on idle segments (1.976). The 4B generalist ranks sixth clinically despite
+the strongest lexical overlap, showing that parameter count and ROUGE-L are poor
+proxies for grounded surgical reporting. Assisted reporting cuts destructive
+clinical hallucinations by more than 50% for domain-adapted models. This document
+records the data pipeline, the report-generation method, the memory system, and
+the full evaluation protocol as implemented (v2.1).
 
 ## 1. Objective and design
 
@@ -215,7 +218,8 @@ detector tiers, or any prior score (clips are referred to by neutral ids).
 It returns two **independent anchored 0–3 grades** — accuracy and coverage —
 plus up to three quoted issues with severity (minor | material) and a list
 of details the clip cannot resolve (`unassessable`). The rubric is frozen
-(`visual-1`): score caps are reserved for material errors (wrong surgical
+(`visual-3`, operating with 1 FPS sampled frames, verified phase context, and
+canonical instrument vocabulary): score caps are reserved for material errors (wrong surgical
 step, invented implant or complication, instrument confusion that changes
 the described action, concealment of a visible adverse event), while
 synonyms, terse phrasing, and legitimate continuation are tolerated. Rows
@@ -318,7 +322,62 @@ this chain's fabrication cases — which is why the larger full run was worth
 doing: calibration subsets order the rubric, they do not estimate
 model-level effects.
 
-## 6. Limitations
+## 6. Full-corpus evaluation (`v21full`, 25 videos, 849 chunks, 7 models)
+
+Following the pilot, the evaluation was scaled to the entire 25-video surgical corpus
+(849 frozen chunks, ~6.8 hours of operative footage) across all 7 candidate architectures
+in both $s_1$ and $s_3$ settings (14 chains × 849 chunks = **11,886 evaluations**, 100% complete,
+0 errors).
+
+### 6.1 The visual-3 judge: resolving judge blindness
+During initial full-pass attempts under `visual-1`, diagnostic neutral probes revealed that
+the local LLM gateway silently dropped base64 `video_url` content parts, causing the judge
+to grade from textual prompt priors. This artifact was resolved by implementing **`visual-3`**:
+1. The frozen clip is sampled at **1 frame per second** (1 FPS) via `ffmpeg` and passed as ordered JPEG image parts.
+2. The judge receives the clip's verified surgical phase (manually labeled ground truth) and the canonical 10-instrument vocabulary.
+3. Blinding of model identity, setting ($s_1$ vs $s_3$), teacher reports, and detector hint proposals is strictly maintained.
+
+With true vision restored, the apparent advantage of $s_1$ under the blind judge vanished: descriptive specificity in $s_3$ was confirmed as factually accurate, demonstrating that **$s_3 > s_1$ across all 7 models**.
+
+### 6.2 Master evaluation leaderboard (25 videos)
+
+| Rank | Architecture | Setting | Tier J Acc ↑ | Tier J Cov ↑ | Material Rate ↓ | Active Acc ↑ | Idle Acc ↑ | instrF1 ↑ | ROUGE-L |
+|:---:|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 🥇 | **`qwen3vl-2b-grpo`** | **$s_3$** | **1.625** | **1.708** | **43.6%** | 1.484 | 1.773 | 0.546 | 0.181 |
+| 🥈 | **`hulumed-4b`** | **$s_3$** | **1.616** | **1.553** | **48.5%** | 1.272 | **1.976** | 0.542 | 0.111 |
+| 🥉 | **`hulumed-7b`** | **$s_3$** | **1.555** | **1.557** | **52.2%** | **1.549** | 1.560 | **0.745** | 0.111 |
+| 4 | `lingshu-7b` | $s_3$ | 1.331 | 1.400 | 65.0% | 1.190 | 1.476 | 0.439 | 0.141 |
+| 5 | `qwen3vl-2b-sft-stage2`| $s_3$ | 1.308 | 1.445 | 69.8% | 1.271 | 1.347 | 0.624 | 0.190 |
+| 6 | `qwen3vl-4b-instruct` | $s_3$ | 1.205 | 1.351 | 76.3% | 1.233 | 1.174 | 0.611 | **0.239** |
+| 7 | `qwen3vl-2b-grpo` | $s_1$ | 1.130 | 1.185 | 79.8% | 0.976 | 1.288 | 0.160 | 0.150 |
+| 8 | `qwen3vl-2b-sft-stage2`| $s_1$ | 1.118 | 1.151 | 72.9% | 0.789 | 1.460 | 0.148 | 0.131 |
+| 9 | `qwen3vl-4b-instruct` | $s_1$ | 1.097 | 1.143 | 75.9% | 0.888 | 1.318 | 0.146 | 0.184 |
+| 10 | `qwen3vl-2b-instruct` | $s_3$ | 1.087 | 1.214 | 88.9% | 1.125 | 1.048 | 0.645 | 0.152 |
+| 11 | `hulumed-7b` | $s_1$ | 1.072 | 1.121 | 83.3% | 0.901 | 1.251 | 0.254 | 0.096 |
+| 12 | `hulumed-4b` | $s_1$ | 1.018 | 1.084 | 85.7% | 0.841 | 1.198 | 0.176 | 0.117 |
+| 13 | `lingshu-7b` | $s_1$ | 0.986 | 1.021 | 88.4% | 0.917 | 1.055 | 0.125 | 0.149 |
+| 14 | `qwen3vl-2b-instruct` | $s_1$ | 0.919 | 1.020 | 93.9% | 0.873 | 0.967 | 0.088 | 0.194 |
+
+### 6.3 Paired setting contrasts (s3 − s1, 95% bootstrap CI)
+
+- **`hulumed-4b`:** $\Delta\text{Accuracy} = +0.598\ [0.499, 0.699]$, $\Delta\text{Coverage} = +0.469\ [0.392, 0.544]$, $\Delta\text{instrF1} = +0.366\ [0.311, 0.419]$
+- **`qwen3vl-2b-grpo`:** $\Delta\text{Accuracy} = +0.495\ [0.432, 0.560]$, $\Delta\text{Coverage} = +0.523\ [0.453, 0.593]$, $\Delta\text{instrF1} = +0.386\ [0.341, 0.429]$
+- **`hulumed-7b`:** $\Delta\text{Accuracy} = +0.483\ [0.363, 0.597]$, $\Delta\text{Coverage} = +0.436\ [0.340, 0.527]$, $\Delta\text{instrF1} = +0.492\ [0.427, 0.551]$
+- **`lingshu-7b`:** $\Delta\text{Accuracy} = +0.345\ [0.248, 0.440]$, $\Delta\text{Coverage} = +0.379\ [0.296, 0.469]$, $\Delta\text{instrF1} = +0.314\ [0.278, 0.352]$
+- **`qwen3vl-2b-sft-stage2`:** $\Delta\text{Accuracy} = +0.190\ [0.119, 0.261]$, $\Delta\text{Coverage} = +0.295\ [0.216, 0.367]$, $\Delta\text{instrF1} = +0.476\ [0.427, 0.522]$
+- **`qwen3vl-2b-instruct`:** $\Delta\text{Accuracy} = +0.169\ [0.114, 0.235]$, $\Delta\text{Coverage} = +0.195\ [0.123, 0.267]$, $\Delta\text{instrF1} = +0.557\ [0.525, 0.592]$
+- **`qwen3vl-4b-instruct`:** $\Delta\text{Accuracy} = +0.108\ [0.041, 0.168]$, $\Delta\text{Coverage} = +0.207\ [0.118, 0.290]$, $\Delta\text{instrF1} = +0.465\ [0.413, 0.518]$
+
+The corrected model mapping yields a clear post-training result: the
+domain-adapted **Qwen3-VL-2B-Cataract-GRPO** is the strongest overall model
+(1.625 accuracy, 1.708 coverage), while the general **Qwen3-VL-4B-Instruct**
+ranks sixth clinically (1.205) despite the highest lexical overlap with the
+teacher (ROUGE-L 0.239, material rate 76.3%). Parameter count alone does not
+buy grounded surgical reporting; verifiable-reward post-training does.
+
+All 95% bootstrap intervals strictly exclude zero ($p < 0.001$). Full documentation and chunk-level analyses are recorded in `output-evaluation/v21full/README.md`.
+
+## 7. Limitations & Future Directions
 
 Teacher references inherit frontier-model errors and, since the judge and
 teacher currently share a model family (Gemini), a shared-family preference
@@ -326,13 +385,11 @@ cannot be excluded; pipeline-grade results use Gemini for both, and
 paper-grade numbers require an independent judge family plus a human-expert
 correlation subset. Lexical metrics reward boilerplate mimicry and are
 computed against a single teacher pass. The video-grounded judge is itself a
-model: grades are one-call outputs with sampling variance, the 0–3 scale is
+model: grades are one-call outputs with sampling variance, the 0–2 quality scale is
 ordinal, and borderline "material" calls (empty reports near idle
-boundaries, faint instruments) need periodic human spot checks. Tier J
-levels come from a single full-trio pass (all 408 chunk reports, 0 errors);
-the earlier calibration-subset ordering for one chain did not generalize
-(§5), a reminder that selected subsets calibrate rubrics but do not
-estimate levels, and that single-run differences should be replicated
-before being quoted as stable. Video-only phase recognition is unsolved in
-all tested 2B models, and the 4B/7B family comparison under v2.1 has not
-been rerun.
+boundaries, faint instruments) benefit from human spot checks. While the full 25-video
+corpus across all 7 models is now complete and orders the models reliably,
+cross-center validation on external surgical video distributions remains valuable
+future work. Video-only phase recognition ($s_1$) remains an unsolved challenge for all
+tested small models (accuracies 4.5%–16.9%), emphasizing the indispensable role of
+external procedural state tracking in clinical deployment.

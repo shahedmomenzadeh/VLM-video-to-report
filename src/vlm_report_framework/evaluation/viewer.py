@@ -5,7 +5,7 @@ self-contained viewer.html (works from file://, no CDN).
 
 Usage:
   .venv-vlm/bin/python src/vlm_report_framework/evaluation/viewer.py \
-      --run-id full25 --out output-evaluation/full25/viewer.html
+      --run-id v21full --out output-evaluation/v21full/viewer.html
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def load_teacher_mem(vid: str) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run-id", default="full25")
+    ap.add_argument("--run-id", default="v21full")
     ap.add_argument("--out", default="")
     ap.add_argument("--with-raw", action="store_true",
                     help="embed truncated prompt/raw-response per chunk")

@@ -1,11 +1,11 @@
 # Judgement overview — video-grounded evaluation for surgical reports
 
-Status: implemented 2026-10-17 (`evaluation/judge.py`, `RUBRIC_VERSION = "visual-1"`).
+Status: implemented 2026-10-17 (`visual-1`); updated 2026-10-19 to **`visual-3`** (`evaluation/judge.py`, `RUBRIC_VERSION = "visual-3"`).
 
 This document explains the current judgement method, how the judge prompt is
-built, and the end-to-end evaluation pipeline. It replaces the earlier
-text-only "evidence → claim counting" audit, which measured agreement with an
-AI-written note rather than with the surgery.
+built, and the end-to-end evaluation pipeline. It replaces both the earlier
+text-only "evidence → claim counting" audit and the initial blind `visual-1`
+pass (where the gateway silently dropped `video_url` parts).
 
 ---
 
@@ -38,15 +38,23 @@ independent, anchored scores and a short list of concrete issues.
 ## 2. The method in one picture
 
 ```
- frozen clip (mp4)  ─┐
-                     ├─→  multimodal judge (frontier VLM)  ─→  accuracy 0-3
- candidate report ───┘                                         coverage 0-3
- (clinical content                                             issues[] (0-3)
-  only; blinded)                                               unassessable[]
+ frozen clip (1 fps frames) ─┐
+                             ├─→  multimodal judge (frontier VLM)  ─→  accuracy 0-3
+ verified phase + vocab ─────┤    (rubric visual-3)                    coverage 0-3
+                             │                                         issues[] (0-3)
+ candidate report ───────────┘                                         unassessable[]
+ (clinical content only; blinded)
 ```
 
 - **One call per chunk report.** No claim splitting, no per-claim verdicts, no
   aggregation of counts.
+- **Physical vision grounding (visual-3).** The frozen clip is sampled at **1 frame
+  per second** (1 FPS) using `ffmpeg` and provided as ordered `image_url` JPEG stills.
+  (In `visual-1`, `video_url` parts were silently dropped by the local gateway;
+  `visual-3` eliminates this blindness).
+- **Verified surgical phase & vocabulary.** The judge receives the manually verified
+  ground truth phase for the clip and the canonical 10-instrument surgical vocabulary
+  to ground terminology without leaking teacher reports or detector proposals.
 - **Two independent scores.** A vague but harmless report scores well on
   accuracy and poorly on coverage; an informative report with a wrong step
   scores poorly on accuracy. Neither can compensate for the other.
@@ -59,6 +67,8 @@ independent, anchored scores and a short list of concrete issues.
 - **Zero retries by policy, one transport/parse retry in practice.** Parsing
   is total: unusable responses become error rows with `accuracy = coverage =
   null` (reported as "unjudged"), never a silent neutral score.
+- **Per-call persistence.** Completed rows are written immediately to JSONL,
+  ensuring any interruption or timeout loses zero finished work.
 
 ### Inputs the judge never sees
 
@@ -89,17 +99,14 @@ of the score.
 
 ## 3. How the prompt is built
 
-### System prompt (verbatim; source of truth: `evaluation/judge.py`)
+### System prompt (verbatim; source of truth: `evaluation/judge.py`, `visual-3`)
 
 The prompt defines the scales, the "do not penalize" tolerance list, the
 material-error list, the abstention rule, three calibration anchors, and the
 exact JSON shape.
 
 ```
-You are an expert cataract surgeon reviewing ONE short intraoperative video
-clip together with a candidate clinical report written about that clip. Judge
-how faithfully the report describes the clip. You see the clip directly;
-nothing else is provided. Grade content, not style.
+You are an expert cataract surgeon reviewing ONE short intraoperative video clip together with a candidate clinical report written about that clip. Judge how faithfully the report describes the clip. You see a sequence of frames sampled at 1 frame per second from the clip, in temporal order; you are additionally given the clip's verified surgical phase and the complete instrument vocabulary as context — grade what the frames actually show. Grade content, not style.
 
 SCALES (integers, independent)
 Accuracy - is what the report states true of the clip?
@@ -112,56 +119,62 @@ Coverage - does the report capture what matters in the clip?
 2 = Captures the main activity but misses some useful detail.
 1 = Mostly vague, or misses the main activity; or omits a clearly visible consequential event.
 0 = No meaningful account of the visible activity.
-If the clip shows no meaningful activity (idle), a report saying so is
-accurate and complete.
+If the clip shows no meaningful activity (idle), a report saying so is accurate and complete.
 
 MATERIAL ERRORS (accuracy <= 1 when one dominates what the report describes)
 - describes a different surgical step than the one visible;
 - invents an implant, complication, or event not visible in the clip;
-- confuses clearly distinguishable instruments in a way that changes the
-  described action;
-- misstates a clearly visible consequential adverse event (coverage <= 1 when
-  a visible event is omitted, even if nothing stated is false).
+- confuses clearly distinguishable instruments in a way that changes the described action;
+- misstates a clearly visible consequential adverse event (coverage <= 1 when a visible event is omitted, even if nothing stated is false).
 
 DO NOT PENALIZE
-- equivalent terminology ("phaco probe" = "phacoemulsification handpiece";
-  "keratome" = "primary knife");
+- equivalent terminology ("phaco probe" = "phacoemulsification handpiece"; "keratome" = "primary knife");
 - general wording when fine instrument identity is not discernible;
-- non-exhaustive tool/anatomy lists (incidental omissions lower coverage at
-  most one level);
+- non-exhaustive tool/anatomy lists (incidental omissions lower coverage at most one level);
 - legitimate continuation of an ongoing step;
 - cautious wording ("possible", "candidate", "uncertain").
 
 ABSTAIN
-A detail you cannot resolve from the clip goes in "unassessable": neither
-credited nor penalized. Never guess.
+A detail you cannot resolve from the clip goes in "unassessable": neither credited nor penalized. Never guess.
 
 EXAMPLES
 - phaco trenching; "the phaco handpiece sculpts a groove" -> accuracy 3, coverage 3.
 - phaco trenching; "a keratome creates the main incision" -> accuracy 1, coverage 1, material issue.
 - steady capsulorhexis; repeated tearing action -> accuracy 3 (continuation is correct).
 
-OUTPUT - only this JSON object:
+OUTPUT - respond with ONLY this JSON object, no other text:
 {"accuracy": <0-3>, "coverage": <0-3>,
- "issues": [{"quote": "<verbatim snippet>", "severity": "minor"|"material",
-             "reason": "<=15 words"}],
+ "issues": [{"quote": "<verbatim snippet>", "severity": "minor"|"material", "reason": "<=15 words"}],
  "unassessable": ["<unresolvable detail>", ...]}
+issues: 0-3 items, only real problems in the report ([] if none). unassessable: [] if none.
 ```
 
 ### User message
 
 ```
 CLIP: <neutral clip id>
+VERIFIED PHASE OF THIS CLIP (manually labeled ground truth — the clip belongs to this surgical step): <phase_id> (<phase_name>)
 
-CANDIDATE REPORT (clinical content only; formatting, timestamps and phase
-metadata stripped):
+AVAILABLE INSTRUMENTS (complete instrument vocabulary for these videos; map equivalent wording to these names; nothing outside this list appears; the list is NOT evidence that any of them is present):
+- Bimanual [Bimanual]
+- Capsulorhexis Cystotome [Cap-Cystotome]
+- Capsulorhexis Forceps [Cap-Forceps]
+- Hydrodissection Cannula [Cannula]
+- Irrigation-Aspiration Handpiece [I-A-Handpiece]
+- Lens Injector [Lens-Injector]
+- Phacoemulsification Handpiece [Phaco-Handpiece]
+- Primary Knife (Keratome) [Primary-Knife]
+- Secondary Knife [Secondary-Knife]
+- Tissue Forceps [Forceps]
+
+CANDIDATE REPORT (clinical content only; formatting, timestamps and phase metadata stripped):
 <clinical content>
 
 Return only the JSON object.
 ```
 
-The clip is attached as a base64 `video_url` data part (frozen mp4 from
-`output-teacher/clips/`), temperature 0.0, one call, `max_tokens=400`.
+The clip is attached as a sequence of JPEG image parts sampled at 1 FPS from
+`output-teacher/clips/`, temperature 0.0, one call, `max_tokens=400`.
 
 ### Rationale for the prompt choices
 
@@ -245,7 +258,7 @@ teacher + candidates already frozen (per-chunk reports + memory)
   errors are logged; errored rows are saved (visible in the dashboard) and
   retried on the next run.
 - **Versioning.** Every judged row records `report_hash` (of the *judged
-  clinical content*), `rubric` (`visual-1`), `judge_model`, and `clip_label`.
+  clinical content*), `rubric` (`visual-3`), `judge_model`, and `clip_label`.
   A regenerated report with different content automatically gets re-judged;
   identical content is skipped. Old evidence caches can never silently feed
   the new scores.
@@ -321,7 +334,8 @@ not an estimate — see the follow-up.
 
 **Follow-up — full pilot (same day).** After the rubric was frozen, the
 remaining 312 reports were judged: **408/408 judged, 0 errors, judged = 1.0**
-on all four chains (`output-evaluation/v2slim/summary.md`). On the full trio
+on all four chains (`v2slim/summary.md`, archived under
+`archives/output-evaluation-legacy-2026-11-23/`). On the full trio
 the GRPO ordering held (s3−s1 accuracy +0.44 [0.08, 0.91], coverage +0.28
 [−0.03, 0.85]), but the SFT `s1` > `s3` gap did **not** generalize (accuracy
 +0.10 [−0.17, 0.38]): this subset had over-sampled the SFT-`s3` fabrication

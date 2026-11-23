@@ -161,6 +161,8 @@ def run_judgments(videos: list[str], tags: list[str], run_id: str, workers: int,
                     content = jd.clinical_content(report)
                     ex = existing.get(cid)
                     if (ex and ex.get("report_hash") == jd.report_hash(content)
+                            and ex.get("rubric") == jd.RUBRIC_VERSION
+                            and ex.get("judge_model") == model
                             and not ex.get("error")):
                         n_current += 1
                         continue
@@ -170,32 +172,59 @@ def run_judgments(videos: list[str], tags: list[str], run_id: str, workers: int,
                         break
     print(f"judgments: {len(tasks)} to score ({n_current} current), "
           f"workers={workers}", flush=True)
-    results: dict[str, list[dict]] = {}
-    lock = threading.Lock()
+
+    # Run chain by chain and flush each chain when it completes, so an
+    # external kill costs at most one chain (results were previously written
+    # only after all calls, losing most of a run to a single kill).
+    groups: dict[str, list[tuple]] = {}
+    for t in tasks:
+        groups.setdefault(str(t[-1]), []).append(t)
+
+    write_lock = threading.Lock()
 
     def one(t):
         vid, tag, setting, cid, report, out = t
         try:
             row = jd.judge_one(vid, cid, report, tag, setting, model)
         except Exception as e:
-            return f"WARN {vid}.{tag}.{setting} {cid}: {e}"[:200]
-        with lock:
-            results.setdefault(str(out), []).append(row)
+            return f"WARN {vid}.{tag}.{setting} {cid}: {e}"[:200], None
+        # Persist immediately: one JSONL row per completed call, so a kill
+        # loses only the calls that were in flight.
+        with write_lock:
+            op = Path(out)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            with open(op, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
         if row.get("error"):
-            return f"ERROR {vid}.{tag}.{setting} {cid}: {row['error'][:90]}"
+            return (f"ERROR {vid}.{tag}.{setting} {cid}: "
+                    f"{row['error'][:90]}"), row
         return (f"ok {vid}.{tag}.{setting} {cid} "
-                f"acc={row['accuracy']} cov={row['coverage']}")
+                f"acc={row['accuracy']} cov={row['coverage']}"), row
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [pool.submit(one, t) for t in tasks]
-        for i, fut in enumerate(as_completed(futs)):
-            if i % 25 == 0 or i == len(futs) - 1:
-                print(f"  judge {i + 1}/{len(tasks)}: {fut.result()}", flush=True)
-    for op, rows in results.items():
-        jd.merge_rows(Path(op), rows)
-    n_err = sum(1 for rows in results.values() for r in rows if r.get("error"))
-    print(f"judgments done: {sum(len(v) for v in results.values())} scored, "
-          f"{n_err} errors", flush=True)
+    done = n_err = 0
+    for out, chain_tasks in groups.items():
+        rows: list[dict] = []
+        completed = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(one, t) for t in chain_tasks]
+            for fut in as_completed(futs):
+                try:
+                    msg, row = fut.result()
+                except Exception as e:  # never lose the chain to one task
+                    msg, row = f"WARN {e}"[:200], None
+                completed += 1
+                if row is not None:
+                    rows.append(row)
+                    if row.get("error"):
+                        n_err += 1
+                if completed % 25 == 0 or completed == len(futs):
+                    print(f"  judge {done + completed}/{len(tasks)}: {msg}",
+                          flush=True)
+        jd.merge_rows(Path(out), rows)
+        done += len(chain_tasks)
+        print(f"  chain saved {Path(out).name} ({done}/{len(tasks)})",
+              flush=True)
+    print(f"judgments done: {done} scored, {n_err} errors", flush=True)
 
 
 def run_temporal(videos: list[str], tags: list[str], run_id: str, workers: int,

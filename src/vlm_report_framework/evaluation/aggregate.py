@@ -1,6 +1,7 @@
 """Eval 5+6: settings contrasts + video-level aggregation (deterministic)."""
 from __future__ import annotations
 
+import functools
 import json
 import random
 import statistics
@@ -15,6 +16,7 @@ from run_state import load_timeline  # noqa: E402
 OUT_EVAL = ingest.OUT_EVAL
 
 
+@functools.lru_cache(maxsize=None)
 def chunk_scores(tag: str, setting: str, video_id: str) -> list[dict]:
     """Cheap deterministic per-chunk scores (reliability + reference + phase)."""
     teach = ingest.load_teacher(video_id)

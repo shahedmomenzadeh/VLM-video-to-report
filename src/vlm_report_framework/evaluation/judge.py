@@ -1,10 +1,15 @@
 """Eval J: video-grounded per-chunk judge (v3, see docs at repo root:
 judgement_overview.md).
 
-ONE multimodal call per report: the FROZEN CLIP plus the report's clinical
-content (code-generated phase header, timestamps, and [class-id] tags are
-stripped before sending) -> {"accuracy", "coverage", "issues", "unassessable"}
-on anchored 0-3 scales. The judge never sees the teacher report, the model
+ONE multimodal call per report: sampled frames from the FROZEN CLIP plus the
+report's clinical content (code-generated phase header, timestamps, and
+[class-id] tags are stripped before sending) -> {"accuracy", "coverage",
+"issues", "unassessable"} on anchored 0-3 scales. visual-3 sends frames
+sampled at 1 frame per second as images because the gateway silently drops
+video_url content parts (verified 2026-10-19); it also passes the clip's
+verified (manually
+labeled) surgical phase and the canonical instrument vocabulary (visual-2
+additions). The judge never sees the teacher report, the model
 identity/setting, detector outputs, or prior scores; clips are referred to by
 neutral ids. Chronology/timeline checks stay in deterministic code.
 
@@ -16,12 +21,17 @@ import base64
 import hashlib
 import json
 import re
+import subprocess
 import sys
+import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from run_state import REPO, parse_json_loose  # noqa: E402
+from clean_instruments import make_chunks  # noqa: E402
+from prompt_base import INSTRUMENT_LABELS, PHASE_NAMES  # noqa: E402
+from run_state import REPO, load_timeline, parse_json_loose  # noqa: E402
 
 BASE_URL = "http://localhost:20128/v1"
 MODEL = "ag/gemini-3.8-flash"
@@ -30,9 +40,16 @@ CLIPS = REPO / "output-teacher" / "clips"
 
 # Bump whenever the rubric/system prompt changes so old scores can be told
 # apart from new ones without re-judging ambiguity.
-RUBRIC_VERSION = "visual-1"
+# visual-3: the clip is sent as frames sampled at 1 fps because the gateway
+# silently drops video_url content parts (verified 2026-10-19); keeps the
+# visual-2 additions (verified phase + canonical instrument vocabulary) and
+# stays blind to detector proposals.
+RUBRIC_VERSION = "visual-3"
 
-JUDGE_SYSTEM = """You are an expert cataract surgeon reviewing ONE short intraoperative video clip together with a candidate clinical report written about that clip. Judge how faithfully the report describes the clip. You see the clip directly; nothing else is provided. Grade content, not style.
+FRAME_FPS = 1
+MAX_FRAMES = 120  # safety cap only; longest observed chunk is ~61 s
+
+JUDGE_SYSTEM = """You are an expert cataract surgeon reviewing ONE short intraoperative video clip together with a candidate clinical report written about that clip. Judge how faithfully the report describes the clip. You see a sequence of frames sampled at 1 frame per second from the clip, in temporal order; you are additionally given the clip's verified surgical phase and the complete instrument vocabulary as context — grade what the frames actually show. Grade content, not style.
 
 SCALES (integers, independent)
 Accuracy - is what the report states true of the clip?
@@ -73,11 +90,57 @@ OUTPUT - respond with ONLY this JSON object, no other text:
 issues: 0-3 items, only real problems in the report ([] if none). unassessable: [] if none."""
 
 JUDGE_USER = """CLIP: {label}
+{phase_block}
+AVAILABLE INSTRUMENTS (complete instrument vocabulary for these videos; map equivalent wording to these names; nothing outside this list appears; the list is NOT evidence that any of them is present):
+{instruments}
 
 CANDIDATE REPORT (clinical content only; formatting, timestamps and phase metadata stripped):
 {content}
 
 Return only the JSON object."""
+
+_INSTRUMENT_VOCAB = "\n".join(
+    f"- {term} [{key}]" for key, term in sorted(INSTRUMENT_LABELS.items()))
+
+
+def chunk_phase(video_id: str, chunk_id: str) -> str:
+    """Verified phase for this chunk from the manually labeled timeline."""
+    try:
+        for c in make_chunks(load_timeline(video_id)):
+            if c.get("chunk_id") == chunk_id:
+                return c.get("phase", "")
+    except Exception:
+        return ""
+    return ""
+
+
+def _phase_block(phase: str) -> str:
+    if not phase:
+        return ""
+    return ("VERIFIED PHASE OF THIS CLIP (manually labeled ground truth — "
+            f"the clip belongs to this surgical step): {phase} "
+            f"({PHASE_NAMES.get(phase, '?')})")
+
+
+@lru_cache(maxsize=16)
+def clip_frames(clip: Path) -> tuple[bytes, ...]:
+    """The frozen clip sampled at 1 fps, in temporal order (JPEG bytes).
+
+    The gateway silently drops video_url content parts (verified 2026-10-19:
+    neutral "what do you see" probes described unrelated videos while the
+    same frames sent as images were described correctly), so the judge sees
+    stills instead of the raw video.
+    """
+    with tempfile.TemporaryDirectory(prefix="judgeframes-") as td:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(clip),
+             "-vf", f"fps={FRAME_FPS}", "-frames:v", str(MAX_FRAMES),
+             "-f", "image2", f"{td}/f%04d.jpg"],
+            check=True, timeout=120)
+        frames = sorted(Path(td).glob("f*.jpg"))
+        if not frames:
+            raise RuntimeError(f"no frames decoded from {clip}")
+        return tuple(p.read_bytes() for p in frames)
 
 
 def _client():
@@ -87,11 +150,16 @@ def _client():
 
 def _call(client, model: str, user: str, clip: Path,
           max_tokens: int = 400) -> tuple[str, float]:
-    """One multimodal call: text + frozen clip as a base64 data URL."""
-    b64 = base64.b64encode(clip.read_bytes()).decode()
-    content = [{"type": "text", "text": user},
-               {"type": "video_url",
-                "video_url": {"url": f"data:video/mp4;base64,{b64}"}}]
+    """One multimodal call: text + 1 fps frames from the frozen clip."""
+    frames = clip_frames(clip)
+    content = [{"type": "text",
+                "text": user + (f"\n\nThe clip is provided as {len(frames)} "
+                                "frames sampled at 1 frame per second, in "
+                                "temporal order.")}]
+    content += [{"type": "image_url",
+                 "image_url": {"url": "data:image/jpeg;base64,"
+                                      + base64.b64encode(f).decode()}}
+                for f in frames]
     t0 = time.time()
     r = client.chat.completions.create(
         model=model, temperature=0.0, max_tokens=max_tokens,
@@ -179,8 +247,12 @@ def judge_one(video_id: str, chunk_id: str, report: str, tag: str = "",
     for _ in range(max(1, attempts)):
         try:
             raw, dt = _call(_client(), row["judge_model"],
-                            JUDGE_USER.format(label=row["clip_label"],
-                                              content=content), clip)
+                            JUDGE_USER.format(
+                                label=row["clip_label"],
+                                phase_block=_phase_block(
+                                    chunk_phase(video_id, chunk_id)),
+                                instruments=_INSTRUMENT_VOCAB,
+                                content=content), clip)
             row.update(_clean_parsed(parse_json_loose(raw)))
             row["latency_s"] = round(dt, 1)
             row["error"] = None

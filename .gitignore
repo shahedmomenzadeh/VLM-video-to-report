@@ -42,8 +42,16 @@ hf_home/
 models/
 # Eval archives (regenerable bundles)
 archives/
-# New post-hoc evaluation outputs (regenerable)
-output-evaluation/
+# Local scripts & sweeps
+run_cycle.sh
+kaggle_run/
+
+# New post-hoc evaluation outputs (keep large jsonl and older runs ignored)
+output-evaluation/*
+!output-evaluation/v21full/
+output-evaluation/v21full/judgments/
+output-evaluation/v21full/judgments-blind-visual1/
+output-evaluation/v21full/*.jsonl
 
 # Compiled readable reports (presentation only, regenerable)
 output-readable/

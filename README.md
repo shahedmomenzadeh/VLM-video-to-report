@@ -117,22 +117,24 @@ zero-retry, per-chunk writes are resume-safe:
 ### 5. Evaluation (Part III)
 
 Deterministic metrics (lexical vs teacher, reliability, s1 phase accuracy)
-plus a teacher-blind video-grounded judge — one multimodal call per chunk
-report, accuracy/coverage 0–3, resume-safe. Method and prompt:
-`judgement_overview.md`.
+plus a teacher-blind video-grounded judge (`visual-3`: 1 FPS frame sampling,
+verified phase context, canonical instrument vocabulary) — one multimodal
+call per chunk report, accuracy/coverage 0–2 quality scale, resume-safe.
+Method and prompt: `judgement_overview.md`. Full 25-video benchmark analysis:
+`output-evaluation/v21full/README.md`.
 
 ```bash
 # judge pass (parallel, resume-safe, skips unchanged reports)
 .venv-vlm/bin/python src/vlm_report_framework/evaluation/batch.py \
-    --videos PH_0001_2931_S2 --tags qwen3vl-2b-grpo --workers 8
+    --videos all --tags qwen3vl-4b-instruct,hulumed-7b --run-id v21full --workers 16
 # dashboard + timeline validation
-.venv-vlm/bin/python src/vlm_report_framework/evaluation/run.py report --run-id v2slim
+.venv-vlm/bin/python src/vlm_report_framework/evaluation/run.py report --run-id v21full --videos all
 .venv-vlm/bin/python src/vlm_report_framework/evaluation/run.py timeline
 # code-locked full-video report (add --polish for optional text polish)
 .venv-vlm/bin/python src/vlm_report_framework/evaluation/compile_self.py \
-    --tag qwen3vl-2b-grpo --setting s3 --videos PH_0001_2931_S2 --no-polish
+    --tag qwen3vl-4b-instruct --setting s3 --videos PH_0001_2931_S2 --no-polish
 # interactive viewer -> output-evaluation/<run-id>/viewer.html
-.venv-vlm/bin/python src/vlm_report_framework/evaluation/viewer.py --run-id v2slim
+.venv-vlm/bin/python src/vlm_report_framework/evaluation/viewer.py --run-id v21full
 ```
 
 ### Model
