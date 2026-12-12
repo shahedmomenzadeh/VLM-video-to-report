@@ -121,7 +121,7 @@ zero-retry, per-chunk writes are resume-safe:
 Deterministic metrics (lexical vs teacher, reliability, s1 phase accuracy)
 plus a teacher-blind video-grounded judge (`visual-3`: 1 FPS frame sampling,
 verified phase context, canonical instrument vocabulary) — one multimodal
-call per chunk report, accuracy/coverage 0–2 quality scale, resume-safe.
+call per chunk report, accuracy/coverage 0–3 ordinal quality scale, resume-safe.
 Method and prompt: `judgement_overview.md`. Full 25-video benchmark analysis:
 `output-evaluation/v21full/README.md`.
 

@@ -20,7 +20,7 @@ This benchmark provides the definitive post-hoc clinical evaluation of 7 Vision-
 2. **Resolution of the Blind Judge Paradox:**
    Earlier pilot runs using a blind judge (`visual-1`) erroneously scored $s_1 > s_3$ because the text-only judge penalized specific surgical descriptions as hallucinations. When the judge is physically grounded in 1 FPS video frames (`visual-3`), the ranking flips decisively: descriptive specificity in $s_3$ is verified as true against operative reality.
 3. **Top Performing Architecture:**
-   **`qwen3vl-2b-grpo.s3`** achieves the highest overall accuracy (**1.625 / 2.0**) and coverage (**1.708 / 2.0**), with the lowest material error rate (**43.6%**).
+   **`qwen3vl-2b-grpo.s3`** achieves the highest overall accuracy (**1.625 / 3.0**) and coverage (**1.708 / 3.0**), with the lowest material error rate (**43.6%**).
 4. **Active Surgical Manipulation Champion:**
    **`hulumed-7b.s3`** is the most reliable model during active instrument maneuvers (Active Accuracy: **1.549**, Active Coverage: **1.422**, Teacher Instrument F1: **0.745**).
 5. **Mitigation of Dangerous Hallucinations:**
@@ -42,7 +42,7 @@ Each of the 11,886 clinical reports is individually judged by a multimodal model
 - **Vision Grounding:** The judge receives the actual video chunk sampled at **1 frame per second** (as base64 JPEG stills) to ensure complete temporal perception.
 - **Clinical Context:** The judge is provided the verified surgical phase (manually annotated ground truth) and the canonical 10-instrument surgical vocabulary.
 - **Double Blinding:** The judge is blinded to model identity, training setting ($s_1$ vs $s_3$), teacher reports, and detector hint proposals.
-- **Independent Ordinal Scoring (0 to 2 Quality Scale):**
+- **Independent Ordinal Scoring (0 to 3 Quality Scale):**
   - **Accuracy:** `3` = fully truthful; `2` = harmless minor discrepancy; `1` = material clinical error; `0` = complete hallucination.
   - **Coverage:** `3` = complete description; `2` = captures primary action; `1` = superficial/vague; `0` = omits all core events.
 - **Traceable Issue Classification:** Every negative score requires an exact verbatim quotation from the candidate report and a specific clinical reason tagged as either `material` (critical error) or `minor`.
@@ -51,7 +51,7 @@ Each of the 11,886 clinical reports is individually judged by a multimodal model
 
 ## 3. Master Leaderboard (All 25 Videos, 14 Chains)
 
-*Note: Tier J metrics represent per-video means across all 25 videos (scale 0.0 to 2.0). Material Rate represents the fraction of chunks with at least one critical factual defect.*
+*Note: Tier J metrics represent per-video means across all 25 videos (scale 0 to 3). Material Rate represents the fraction of chunks with at least one critical factual defect.*
 
 | Rank | Architecture | Setting | Tier J Acc ↑ | Tier J Cov ↑ | Material Rate ↓ | Active Acc ↑ | Idle Acc ↑ | instrF1 ↑ | ROUGE-L |
 |:---:|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -112,7 +112,7 @@ qwen3vl-4b-instruct         +0.108  [+0.041, +0.168]                     =*=
   Takes 1st place in overall accuracy (1.625) and coverage (1.708). The two-stage GRPO post-training aligns its phase and instrument vocabulary with the surgical contract; with temporal context it produces the most clinically faithful descriptions in the benchmark despite having only 2B parameters.
 - **`hulumed-4b` & `hulumed-7b` (Medical Domain VLMs):**
   Show the largest absolute boost from assistance ($\Delta\text{Acc} \approx +0.50$ to $+0.60$).
-  - **`hulumed-4b.s3`** achieves near-perfection on **Idle Phases (1.976 / 2.0)**, correctly confirming that no surgical maneuvers are taking place rather than inventing phantom steps.
+  - **`hulumed-4b.s3`** achieves near-perfection on **Idle Phases (1.976 / 3.0)**, correctly confirming that no surgical maneuvers are taking place rather than inventing phantom steps.
   - **`hulumed-7b.s3`** is the **Active Surgery Champion**, leading all models in active manipulation accuracy (**1.549**) and instrument detection F1 (**0.745**). Its clinical pretraining allows it to distinguish subtle instrument tips (e.g. cystotome vs. capsulorhexis forceps) in blurry vitreous chambers.
 
 ### B. Post-Training Paradigms and the 4B Generalist

@@ -55,3 +55,7 @@ output-evaluation/v21full/*.jsonl
 
 # Compiled readable reports (presentation only, regenerable)
 output-readable/
+
+# Double-blind human evaluation kit (copied clips) & private unblinding key
+human_eval_kit/
+human_eval_private/

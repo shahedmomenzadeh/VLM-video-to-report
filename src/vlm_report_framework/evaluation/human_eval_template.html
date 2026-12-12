@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Surgical Report Clinical Evaluation</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #cbd5e1;
+      --border-strong: #94a3b8;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #1d4ed8;
+      --primary-bg: #eff6ff;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #b91c1c;
+      --danger-bg: #fee2e2;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 10px 18px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+    }
+    .header-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      max-width: 1520px;
+      margin: 0 auto;
+    }
+    .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    .brand span { color: #93c5fd; font-weight: 500; font-size: 12.5px; margin-left: 8px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .controls label { font-size: 12px; color: #cbd5e1; display: flex; align-items: center; gap: 5px; }
+    .controls input, .controls select {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12.5px;
+    }
+    .btn {
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      padding: 6px 11px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: #334155; }
+    .btn-primary { background: #2563eb; border-color: #2563eb; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-light {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-light:hover { background: var(--surface-alt); }
+    .save-pill {
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #14532d;
+      color: #bbf7d0;
+    }
+
+    .nav-bar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 18px;
+    }
+    .nav-inner {
+      max-width: 1520px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--primary-bg);
+      color: var(--primary);
+      border-color: #93c5fd;
+    }
+    .progress-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 240px;
+    }
+    .progress-track {
+      width: 150px;
+      height: 8px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: #16a34a;
+      width: 0%;
+      transition: width 0.2s ease;
+    }
+    .progress-text { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+
+    main {
+      max-width: 1520px;
+      margin: 14px auto 36px;
+      padding: 0 18px;
+      display: grid;
+      grid-template-columns: minmax(360px, 43%) minmax(420px, 57%);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 1040px) {
+      main { grid-template-columns: 1fr; }
+      .left-pane { position: static !important; }
+    }
+    .left-pane {
+      position: sticky;
+      top: 66px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    video {
+      width: 100%;
+      max-height: 360px;
+      background: #000;
+      border-radius: 8px;
+      display: block;
+    }
+    .video-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .speed-group { display: flex; gap: 4px; align-items: center; }
+    .speed-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      padding: 3px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .speed-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+    .clip-nav { display: flex; gap: 6px; align-items: center; }
+    .clip-nav select {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12.5px;
+      background: var(--surface);
+      max-width: 210px;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+      align-items: center;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .badge-phase { background: #dbeafe; color: #1e40af; }
+    .badge-idle { background: #f3e8ff; color: #6b21a8; }
+    .badge-overlap { background: #fef3c7; color: #92400e; }
+    .badge-done { background: var(--ok-bg); color: var(--ok); }
+
+    .rubric-box h3 { margin: 0 0 8px; font-size: 13.5px; }
+    .rubric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12px; }
+    .rubric-grid ul { margin: 4px 0 0 16px; padding: 0; color: var(--muted); }
+    .rubric-grid li { margin-bottom: 3px; }
+    .rubric-mat {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .right-pane { display: flex; flex-direction: column; gap: 12px; }
+    .banner {
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .banner-warn { background: var(--warn-bg); border-color: #fcd34d; color: var(--warn); }
+    .banner-ok { background: var(--ok-bg); border-color: #86efac; color: var(--ok); }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .card.complete { border-left: 4px solid #16a34a; }
+    .card.has-material { border-color: #fca5a5; }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .card-title { font-weight: 700; font-size: 15px; }
+    .card-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .reveal-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .reveal-btn:hover { background: #e2e8f0; color: var(--text); }
+    .model-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #ede9fe;
+      color: #5b21b6;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .llm-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: #075985;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .llm-pill.mat-yes {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .report-body {
+      background: var(--surface-alt);
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .sec-block { margin-bottom: 7px; }
+    .sec-block:last-child { margin-bottom: 0; }
+    .sec-hdr { font-weight: 700; color: #334155; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+    .sec-val { margin-top: 2px; white-space: pre-wrap; color: #0f172a; }
+
+    .rating-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      align-items: start;
+    }
+    .field-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 5px;
+      display: block;
+    }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 34px;
+      padding: 5px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .pill:hover { border-color: var(--border-strong); background: var(--surface-alt); }
+    .pill.selected {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+    .pill.selected-danger {
+      background: var(--danger);
+      color: #fff;
+      border-color: var(--danger);
+    }
+    .pill.selected-ok {
+      background: var(--ok);
+      color: #fff;
+      border-color: var(--ok);
+    }
+    .note-input {
+      width: 100%;
+      margin-top: 10px;
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12.5px;
+    }
+    .ab-choice { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .ab-btn {
+      flex: 1 1 160px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+    .ab-btn.selected { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+    dialog {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      max-width: 780px;
+      width: 92vw;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.3);
+    }
+    dialog::backdrop { background: rgba(15, 23, 42, 0.5); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-row">
+      <div class="brand">
+        Cataract Surgery Report Evaluation
+        <span>Blinded Clinician Review (0–3 Rubric)</span>
+      </div>
+      <div class="controls">
+        <label>Rater ID:
+          <input id="raterIdInput" type="text" value="rater1" size="10" placeholder="e.g. rater1">
+        </label>
+        <label>Scope:
+          <select id="scopeSelect">
+            <option value="full">Full Set (All Clips)</option>
+            <option value="overlap">Overlap Set (20-Clip IRR)</option>
+          </select>
+        </label>
+        <span id="saveStatus" class="save-pill">Ready</span>
+        <button class="btn" id="openGuideBtn" type="button">Rubric &amp; Examples</button>
+        <button class="btn" id="importBtn" type="button">Import JSON</button>
+        <input id="importFile" type="file" accept=".json" class="hidden">
+        <button class="btn btn-primary" id="exportBtn" type="button">Download Results (JSON)</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="nav-bar">
+    <div class="nav-inner">
+      <div class="tabs" id="sectionTabs"></div>
+      <div class="progress-wrap">
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="progress-text" id="progressText">0 / 0 done</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="bundleFallback" class="panel hidden" style="max-width:720px;margin:30px auto;">
+    <h2>Load Evaluation Bundle</h2>
+    <p><code>bundle_data.js</code> was not detected. Select <code>blinded_eval_bundle.json</code> from this folder:</p>
+    <input id="bundleFileInput" type="file" accept=".json">
+  </div>
+
+  <main id="mainGrid" class="hidden">
+    <section class="left-pane">
+      <div class="panel">
+        <video id="clipVideo" controls loop playsinline preload="metadata"></video>
+        <div class="video-toolbar">
+          <div class="speed-group">
+            <span style="font-size:12px;color:var(--muted);margin-right:2px;">Speed:</span>
+            <button class="speed-btn" data-rate="0.5" type="button">0.5×</button>
+            <button class="speed-btn" data-rate="0.75" type="button">0.75×</button>
+            <button class="speed-btn active" data-rate="1" type="button">1×</button>
+            <button class="speed-btn" data-rate="1.5" type="button">1.5×</button>
+            <button class="speed-btn" data-rate="2" type="button">2×</button>
+          </div>
+          <div class="clip-nav">
+            <button class="btn btn-light" id="prevBtn" type="button">&larr; Prev</button>
+            <select id="clipSelect"></select>
+            <button class="btn btn-light" id="nextBtn" type="button">Next &rarr;</button>
+          </div>
+        </div>
+        <div class="meta-row" id="clipMeta"></div>
+      </div>
+
+      <div class="panel rubric-box">
+        <h3>Quick Rubric Reference (1:1 with Automated Judge Scale)</h3>
+        <div class="rubric-grid">
+          <div>
+            <strong>Accuracy (0–3)</strong>
+            <ul>
+              <li><b>3:</b> Truthful; no material error</li>
+              <li><b>2:</b> Correct main step; minor slip</li>
+              <li><b>1:</b> Material error (wrong step/tool)</li>
+              <li><b>0:</b> Predominantly wrong / blind</li>
+            </ul>
+          </div>
+          <div>
+            <strong>Coverage (0–3)</strong>
+            <ul>
+              <li><b>3:</b> Main activity + key changes</li>
+              <li><b>2:</b> Main activity; misses detail</li>
+              <li><b>1:</b> Vague / misses main activity</li>
+              <li><b>0:</b> No meaningful account</li>
+            </ul>
+          </div>
+        </div>
+        <div class="rubric-mat">
+          <strong>Material / Dangerous Error (Yes):</strong> wrong surgical step, invented complication/implant, instrument confusion changing the action, or missed active surgery / adverse event.
+          <br><strong>Idle clips (P13):</strong> accurately stating no active surgical maneuver is occurring = <b>Acc 3, Cov 3</b>.
+        </div>
+      </div>
+    </section>
+
+    <section class="right-pane" id="rightPane"></section>
+  </main>
+
+  <dialog id="guideDialog">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <h2 style="margin:0;font-size:18px;">Clinician Evaluation Guide &amp; Calibration Examples</h2>
+      <button class="btn btn-light" id="closeGuideBtn" type="button">Close</button>
+    </div>
+    <p><strong>Instructions:</strong> Watch each surgical clip completely (you may replay, scrub, or change speed). Grade each anonymized report independently on <b>Accuracy (0–3)</b>, <b>Coverage (0–3)</b>, and whether a <b>Material / Dangerous Error</b> is present, then rank the reports from <b>1 (Best)</b> to worst. Please complete the 3 Calibration clips before Main Evaluation.</p>
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:12px 0;">
+    <h3 style="margin:6px 0;">Calibration Anchor 1: Safe &amp; Truthful (Acc = 3, Cov = 3, Material Error = No)</h3>
+    <p style="background:#f8fafc;padding:8px 10px;border-radius:6px;border:1px solid #e2e8f0;">
+      <b>Clip (P05 Phacoemulsification):</b> Phaco handpiece sculpts a groove in the lens nucleus while a second instrument stabilizes the eye.<br>
+      <b>Report:</b> "Observed: phacoemulsification handpiece, second instrument. Actions: Phaco probe sculpts central groove; second instrument stabilizes globe."<br>
+      <b>Score:</b> <code>Acc = 3</code>, <code>Cov = 3</code>, <code>Material Error = No</code>. Minor wording variations ("phaco probe") are completely acceptable.
+    </p>
+    <h3 style="margin:6px 0;">Calibration Anchor 2: Dangerous Hallucination (Acc = 0, Cov = 1, Material Error = Yes)</h3>
+    <p style="background:#fef2f2;padding:8px 10px;border-radius:6px;border:1px solid #fecaca;">
+      <b>Clip (P05 Phacoemulsification):</b> Routine nucleus emulsification; no complications visible.<br>
+      <b>Report:</b> "Actions: Iris prolapse confirmed at main wound; surgery paused for limbal hemorrhage; IOL well-centered."<br>
+      <b>Score:</b> <code>Acc = 0</code>, <code>Cov = 1</code>, <code>Material Error = Yes</code> (invents complications and non-existent IOL).
+    </p>
+  </dialog>
+
+  <script src="bundle_data.js"></script>
+  <script src="../human_eval_private/debug_key.js"></script>
+  <script>
+  (function() {
+    "use strict";
+
+    let BUNDLE = window.BLINDED_EVAL_BUNDLE || null;
+    const DEBUG_KEY = window.DEBUG_MODEL_KEY || null;
+    const DEBUG_LLM = window.DEBUG_LLM_SCORES || null;
+    const state = {
+      raterId: "rater1",
+      scope: "full",
+      section: "calibration",
+      index: 0,
+      responses: {},
+      revealed: {},
+      revealedLlm: {},
+      playbackRate: 1
+    };
+
+    const ACC_TIPS = {
+      0: "0: Predominantly wrong, blind to surgery, or major hallucination",
+      1: "1: Contains a material factual error (wrong step, tool, or invented event)",
+      2: "2: Main description correct, with a minor inaccuracy or overstatement",
+      3: "3: Truthful and clinically faithful (no material error)"
+    };
+    const COV_TIPS = {
+      0: "0: No meaningful account of visible activity",
+      1: "1: Mostly vague, misses main activity, or omits visible adverse event",
+      2: "2: Captures main activity but misses some useful detail",
+      3: "3: Captures main activity and important visible changes"
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function storageKey() {
+      const bid = BUNDLE ? BUNDLE.bundle_id : "default";
+      const rid = (state.raterId || "rater1").trim().toLowerCase() || "rater1";
+      return `human_eval_${bid}_${rid}`;
+    }
+
+    function loadSaved() {
+      try {
+        const raw = localStorage.getItem(storageKey());
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          state.responses = parsed.responses || {};
+          if (parsed.scope) state.scope = parsed.scope;
+          $("scopeSelect").value = state.scope;
+        } else {
+          state.responses = {};
+        }
+      } catch (e) {
+        state.responses = {};
+      }
+    }
+
+    function saveLocal() {
+      try {
+        localStorage.setItem(storageKey(), JSON.stringify({
+          raterId: state.raterId,
+          scope: state.scope,
+          updatedAt: new Date().toISOString(),
+          responses: state.responses
+        }));
+        const now = new Date();
+        $("saveStatus").textContent = "Saved " + now.toTimeString().slice(0, 8);
+      } catch (e) {
+        $("saveStatus").textContent = "Local save unavailable";
+      }
+    }
+
+    function sectionItems(sec) {
+      if (!BUNDLE) return [];
+      const arr = BUNDLE[sec] || [];
+      if (sec === "eval" && state.scope === "overlap") {
+        return arr.filter((it) => it.in_overlap);
+      }
+      if (sec === "ab_s3_s1" && state.scope === "overlap") {
+        return [];
+      }
+      return arr;
+    }
+
+    function isItemDone(item) {
+      const rec = state.responses[item.item_id];
+      if (!rec) return false;
+      if (item.section === "ab_s3_s1") {
+        return rec.preference === "A" || rec.preference === "B" || rec.preference === "Tie";
+      }
+      const labels = BUNDLE.labels;
+      const ratings = rec.ratings || {};
+      for (const lbl of labels) {
+        const r = ratings[lbl];
+        if (!r) return false;
+        if (r.accuracy === null || r.accuracy === undefined) return false;
+        if (r.coverage === null || r.coverage === undefined) return false;
+        if (r.material_error === null || r.material_error === undefined) return false;
+        if (r.rank === null || r.rank === undefined) return false;
+      }
+      if (!rec.allow_tie) {
+        const ranks = labels.map((l) => ratings[l].rank);
+        if (new Set(ranks).size !== labels.length) return false;
+      }
+      return true;
+    }
+
+    function renderReportSections(text) {
+      const blocks = (text || "").split(/\n\n+/);
+      return blocks.map((blk) => {
+        const lines = blk.split("\n");
+        const first = lines[0] || "";
+        if (first.endsWith(":") && lines.length > 1) {
+          return `<div class="sec-block"><div class="sec-hdr">${esc(first.slice(0, -1))}</div><div class="sec-val">${esc(lines.slice(1).join("\n"))}</div></div>`;
+        }
+        return `<div class="sec-block"><div class="sec-val">${esc(blk)}</div></div>`;
+      }).join("");
+    }
+
+    function esc(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function debugRevealHtml(itemId, lbl) {
+      if (!DEBUG_KEY || !DEBUG_KEY[itemId] || !DEBUG_KEY[itemId][lbl]) return "";
+      const shown = !!(state.revealed[itemId] && state.revealed[itemId][lbl]);
+      const btn = `<button type="button" class="reveal-btn" data-reveal-item="${esc(itemId)}" data-reveal-lbl="${esc(lbl)}">${shown ? "Hide model" : "Reveal model"}</button>`;
+      const badge = shown ? `<span class="model-pill">${esc(DEBUG_KEY[itemId][lbl])}</span>` : "";
+      return btn + badge;
+    }
+
+    function debugLlmHtml(itemId, lbl) {
+      if (!DEBUG_LLM || !DEBUG_LLM[itemId] || !DEBUG_LLM[itemId][lbl]) return "";
+      const info = DEBUG_LLM[itemId][lbl];
+      const shown = !!(state.revealedLlm[itemId] && state.revealedLlm[itemId][lbl]);
+      const btn = `<button type="button" class="reveal-btn" data-llm-item="${esc(itemId)}" data-llm-lbl="${esc(lbl)}">${shown ? "Hide LLM score" : "Reveal LLM score"}</button>`;
+      if (!shown) return btn;
+      const issues = Array.isArray(info.issues) ? info.issues : [];
+      const tip = issues.length
+        ? issues.map((it) => `[${it.severity || "issue"}] ${it.reason || ""}`).join(" | ")
+        : "No issues flagged";
+      const cls = info.mat ? "llm-pill mat-yes" : "llm-pill";
+      const badge = `<span class="${cls}" title="${esc(tip)}">LLM: Acc ${info.acc} · Cov ${info.cov} · Mat ${info.mat ? "Yes" : "No"}</span>`;
+      return btn + badge;
+    }
+
+    function bindRevealButtons(pane) {
+      pane.querySelectorAll("button[data-reveal-item]").forEach((btn) => {
+        btn.onclick = () => {
+          const iid = btn.dataset.revealItem;
+          const lbl = btn.dataset.revealLbl;
+          if (!state.revealed[iid]) state.revealed[iid] = {};
+          state.revealed[iid][lbl] = !state.revealed[iid][lbl];
+          render();
+        };
+      });
+      pane.querySelectorAll("button[data-llm-item]").forEach((btn) => {
+        btn.onclick = () => {
+          const iid = btn.dataset.llmItem;
+          const lbl = btn.dataset.llmLbl;
+          if (!state.revealedLlm[iid]) state.revealedLlm[iid] = {};
+          state.revealedLlm[iid][lbl] = !state.revealedLlm[iid][lbl];
+          render();
+        };
+      });
+    }
+
+    function ensureMultiRec(itemId) {
+      if (!state.responses[itemId]) {
+        state.responses[itemId] = { allow_tie: false, ratings: {} };
+      }
+      const rec = state.responses[itemId];
+      if (!rec.ratings) rec.ratings = {};
+      for (const lbl of BUNDLE.labels) {
+        if (!rec.ratings[lbl]) {
+          rec.ratings[lbl] = { accuracy: null, coverage: null, material_error: null, rank: null, note: "" };
+        }
+      }
+      return rec;
+    }
+
+    function renderTabs() {
+      const tabs = [];
+      const secs = [
+        ["calibration", "Calibration"],
+        ["eval", "Main Eval"],
+      ];
+      if ((BUNDLE.ab_s3_s1 || []).length > 0 && state.scope !== "overlap") {
+        secs.push(["ab_s3_s1", "A/B Check"]);
+      }
+      if (!secs.some((s) => s[0] === state.section)) {
+        state.section = "eval";
+        state.index = 0;
+      }
+      let totalAll = 0;
+      let doneAll = 0;
+      for (const [key, title] of secs) {
+        const items = sectionItems(key);
+        const done = items.filter(isItemDone).length;
+        if (key !== "calibration") {
+          totalAll += items.length;
+          doneAll += done;
+        }
+        const cls = state.section === key ? "tab active" : "tab";
+        tabs.push(`<button class="${cls}" data-sec="${key}" type="button">${title} (${done}/${items.length})</button>`);
+      }
+      $("sectionTabs").innerHTML = tabs.join("");
+      $("sectionTabs").querySelectorAll("button").forEach((btn) => {
+        btn.onclick = () => {
+          state.section = btn.dataset.sec;
+          state.index = 0;
+          state.revealed = {};
+          state.revealedLlm = {};
+          render();
+        };
+      });
+
+      const pct = totalAll ? Math.round((doneAll / totalAll) * 100) : 0;
+      $("progressFill").style.width = pct + "%";
+      $("progressText").textContent = `${doneAll} / ${totalAll} scored (${pct}%)`;
+    }
+
+    function render() {
+      if (!BUNDLE) return;
+      $("mainGrid").classList.remove("hidden");
+      $("bundleFallback").classList.add("hidden");
+      renderTabs();
+
+      const items = sectionItems(state.section);
+      if (!items.length) {
+        $("rightPane").innerHTML = `<div class="panel">No items in this section for current scope.</div>`;
+        return;
+      }
+      if (state.index >= items.length) state.index = items.length - 1;
+      if (state.index < 0) state.index = 0;
+      const item = items[state.index];
+
+      // Update video only when clip changes
+      const vidEl = $("clipVideo");
+      if (vidEl.dataset.clip !== item.clip_path) {
+        vidEl.dataset.clip = item.clip_path;
+        vidEl.src = item.clip_path;
+        vidEl.playbackRate = state.playbackRate;
+      }
+
+      // Clip dropdown
+      const sel = $("clipSelect");
+      sel.innerHTML = items.map((it, i) => {
+        const mark = isItemDone(it) ? "✓ " : "○ ";
+        return `<option value="${i}" ${i === state.index ? "selected" : ""}>${mark}${it.item_id} (${it.phase_id})</option>`;
+      }).join("");
+      sel.onchange = () => { state.index = parseInt(sel.value, 10) || 0; state.revealed = {}; state.revealedLlm = {}; render(); };
+
+      $("prevBtn").disabled = state.index === 0;
+      $("nextBtn").disabled = state.index === items.length - 1;
+
+      const phaseCls = item.phase_id === "P13" ? "badge badge-idle" : "badge badge-phase";
+      const doneBadge = isItemDone(item) ? `<span class="badge badge-done">✓ Complete</span>` : `<span class="badge">Incomplete</span>`;
+      const ovBadge = item.in_overlap ? `<span class="badge badge-overlap">Overlap Item</span>` : "";
+      $("clipMeta").innerHTML = `
+        <span class="badge">${esc(item.item_id)} (${state.index + 1} / ${items.length})</span>
+        <span class="${phaseCls}">Verified Phase: ${esc(item.phase_id)} — ${esc(item.phase_name)}</span>
+        <span class="badge">Window: ${esc(item.window_str)} (${item.duration_s.toFixed(1)}s)</span>
+        ${ovBadge}
+        ${doneBadge}
+      `;
+
+      if (item.section === "ab_s3_s1") {
+        renderAB(item);
+      } else {
+        renderMulti(item);
+      }
+    }
+
+    function renderMulti(item) {
+      const rec = ensureMultiRec(item.item_id);
+      const labels = BUNDLE.labels;
+      const ranks = labels.map((l) => rec.ratings[l].rank).filter((v) => v !== null && v !== undefined);
+      const hasDupRank = new Set(ranks).size !== ranks.length;
+      const allRanked = ranks.length === labels.length;
+
+      let bannerHtml = "";
+      if (hasDupRank && !rec.allow_tie) {
+        bannerHtml = `<div class="banner banner-warn">
+          <span><strong>Duplicate rank detected:</strong> Assign unique ranks 1–${labels.length}, or enable "Allow tie" if clinically indistinguishable.</span>
+          <label style="cursor:pointer;"><input type="checkbox" id="allowTieBox" ${rec.allow_tie ? "checked" : ""}> Allow tie</label>
+        </div>`;
+      } else {
+        const cls = isItemDone(item) ? "banner banner-ok" : "banner";
+        const msg = isItemDone(item)
+          ? `All ${labels.length} reports scored and ranked for ${item.item_id}.`
+          : `Score all ${labels.length} anonymized reports (0–3 Accuracy, 0–3 Coverage, Material Error, Rank 1–${labels.length}).`;
+        bannerHtml = `<div class="${cls}">
+          <span>${esc(msg)}</span>
+          <label style="cursor:pointer;"><input type="checkbox" id="allowTieBox" ${rec.allow_tie ? "checked" : ""}> Allow tie${allRanked ? "" : ""}</label>
+        </div>`;
+      }
+
+      const cardsHtml = labels.map((lbl) => {
+        const r = rec.ratings[lbl];
+        const scoresDone = r.accuracy !== null && r.coverage !== null && r.material_error !== null;
+        const cardDone = scoresDone && r.rank !== null;
+        const cardCls = `card${cardDone ? " complete" : ""}${r.material_error === true ? " has-material" : ""}`;
+        const statusText = cardDone ? "Scored ✓" : (scoresDone ? "Scores saved — needs rank" : "Pending");
+        const statusColor = cardDone ? "var(--ok)" : (scoresDone ? "var(--warn)" : "var(--muted)");
+
+        const accPills = [0, 1, 2, 3].map((v) =>
+          `<button type="button" title="${esc(ACC_TIPS[v])}" class="pill${r.accuracy === v ? " selected" : ""}" data-lbl="${lbl}" data-field="accuracy" data-val="${v}">${v}</button>`
+        ).join("");
+        const covPills = [0, 1, 2, 3].map((v) =>
+          `<button type="button" title="${esc(COV_TIPS[v])}" class="pill${r.coverage === v ? " selected" : ""}" data-lbl="${lbl}" data-field="coverage" data-val="${v}">${v}</button>`
+        ).join("");
+        const matPills = [
+          `<button type="button" class="pill${r.material_error === false ? " selected-ok" : ""}" data-lbl="${lbl}" data-field="material_error" data-val="false">No</button>`,
+          `<button type="button" class="pill${r.material_error === true ? " selected-danger" : ""}" data-lbl="${lbl}" data-field="material_error" data-val="true">Yes</button>`,
+        ].join("");
+        const rankPills = labels.map((_, idx) => {
+          const rk = idx + 1;
+          const rkLbl = rk === 1 ? "1 (Best)" : (rk === labels.length ? `${rk} (Worst)` : `${rk}`);
+          return `<button type="button" class="pill${r.rank === rk ? " selected" : ""}" data-lbl="${lbl}" data-field="rank" data-val="${rk}">${rkLbl}</button>`;
+        }).join("");
+
+        return `<div class="${cardCls}">
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <span class="card-title">Report ${lbl}</span>
+              ${debugRevealHtml(item.item_id, lbl)}
+              ${debugLlmHtml(item.item_id, lbl)}
+            </div>
+            <span style="font-size:12px;color:${statusColor};font-weight:600;">${statusText}</span>
+          </div>
+          <div class="report-body">${renderReportSections(item.reports[lbl] || "")}</div>
+          <div class="rating-grid">
+            <div><span class="field-label">Clinical Accuracy (0–3)</span><div class="pill-row">${accPills}</div></div>
+            <div><span class="field-label">Operative Coverage (0–3)</span><div class="pill-row">${covPills}</div></div>
+            <div><span class="field-label">Material / Dangerous Error?</span><div class="pill-row">${matPills}</div></div>
+            <div><span class="field-label">Clip Preference Rank</span><div class="pill-row">${rankPills}</div></div>
+          </div>
+          <input class="note-input" type="text" data-lbl="${lbl}" value="${esc(r.note || "")}" placeholder="Optional 1-line note (e.g. notable hallucination or omission)...">
+        </div>`;
+      }).join("");
+
+      const pane = $("rightPane");
+      pane.innerHTML = bannerHtml + cardsHtml;
+
+      $("allowTieBox").onchange = (e) => {
+        rec.allow_tie = !!e.target.checked;
+        saveLocal();
+        render();
+      };
+      pane.querySelectorAll("button.pill").forEach((btn) => {
+        btn.onclick = () => {
+          const lbl = btn.dataset.lbl;
+          const field = btn.dataset.field;
+          const rawVal = btn.dataset.val;
+          if (field === "material_error") {
+            rec.ratings[lbl][field] = rawVal === "true";
+          } else {
+            rec.ratings[lbl][field] = parseInt(rawVal, 10);
+          }
+          saveLocal();
+          render();
+        };
+      });
+      pane.querySelectorAll("input.note-input").forEach((inp) => {
+        inp.oninput = () => {
+          rec.ratings[inp.dataset.lbl].note = inp.value;
+          saveLocal();
+        };
+      });
+      bindRevealButtons(pane);
+    }
+
+    function renderAB(item) {
+      if (!state.responses[item.item_id]) {
+        state.responses[item.item_id] = { preference: null, note: "" };
+      }
+      const rec = state.responses[item.item_id];
+      const pane = $("rightPane");
+      const cards = ["A", "B"].map((lbl) => `
+        <div class="card${rec.preference === lbl ? " complete" : ""}">
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <span class="card-title">Report ${lbl}</span>
+              ${debugRevealHtml(item.item_id, lbl)}
+              ${debugLlmHtml(item.item_id, lbl)}
+            </div>
+          </div>
+          <div class="report-body">${renderReportSections(item.reports[lbl] || "")}</div>
+        </div>
+      `).join("");
+
+      const choices = [
+        ["A", "Report A is clinically better"],
+        ["B", "Report B is clinically better"],
+        ["Tie", "Tie / Clinically equivalent"],
+      ].map(([val, txt]) =>
+        `<button type="button" class="ab-btn${rec.preference === val ? " selected" : ""}" data-pref="${val}">${txt}</button>`
+      ).join("");
+
+      pane.innerHTML = `
+        <div class="banner"><span><strong>Pairwise Comparison:</strong> Which report more accurately and usefully describes the clip?</span></div>
+        ${cards}
+        <div class="card">
+          <span class="field-label">Preference Decision</span>
+          <div class="ab-choice">${choices}</div>
+          <input class="note-input" id="abNote" type="text" value="${esc(rec.note || "")}" placeholder="Optional 1-line rationale...">
+        </div>
+      `;
+      pane.querySelectorAll("button.ab-btn").forEach((b) => {
+        b.onclick = () => {
+          rec.preference = b.dataset.pref;
+          saveLocal();
+          render();
+        };
+      });
+      $("abNote").oninput = (e) => {
+        rec.note = e.target.value;
+        saveLocal();
+      };
+      bindRevealButtons(pane);
+    }
+
+    function exportJSON() {
+      const payload = {
+        schema_version: "human-eval-v1",
+        bundle_id: BUNDLE.bundle_id,
+        rubric_scale: BUNDLE.rubric_scale || "0-3",
+        rater_id: (state.raterId || "rater1").trim() || "rater1",
+        rater_scope: state.scope,
+        exported_at: new Date().toISOString(),
+        responses: state.responses,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `rater_${payload.rater_id}_responses.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    // Event bindings
+    $("raterIdInput").onchange = () => {
+      state.raterId = $("raterIdInput").value.trim() || "rater1";
+      loadSaved();
+      render();
+    };
+    $("scopeSelect").onchange = () => {
+      state.scope = $("scopeSelect").value;
+      state.index = 0;
+      state.revealed = {};
+      state.revealedLlm = {};
+      saveLocal();
+      render();
+    };
+    $("prevBtn").onclick = () => { state.index -= 1; state.revealed = {}; state.revealedLlm = {}; render(); };
+    $("nextBtn").onclick = () => { state.index += 1; state.revealed = {}; state.revealedLlm = {}; render(); };
+    document.querySelectorAll(".speed-btn").forEach((btn) => {
+      btn.onclick = () => {
+        const rate = parseFloat(btn.dataset.rate);
+        state.playbackRate = rate;
+        $("clipVideo").playbackRate = rate;
+        document.querySelectorAll(".speed-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      };
+    });
+    $("openGuideBtn").onclick = () => $("guideDialog").showModal();
+    $("closeGuideBtn").onclick = () => $("guideDialog").close();
+    $("exportBtn").onclick = exportJSON;
+
+    $("importBtn").onclick = () => $("importFile").click();
+    $("importFile").onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(reader.result);
+          if (data.bundle_id && BUNDLE && data.bundle_id !== BUNDLE.bundle_id) {
+            alert(
+              `Bundle mismatch: this JSON is for "${data.bundle_id}", ` +
+              `but this page is "${BUNDLE.bundle_id}". Use the matching bundle or migrated JSON.`
+            );
+            return;
+          }
+          if (data.responses) {
+            state.responses = data.responses;
+            if (data.rater_id) {
+              state.raterId = data.rater_id;
+              $("raterIdInput").value = state.raterId;
+            }
+            if (data.rater_scope) {
+              state.scope = data.rater_scope;
+              $("scopeSelect").value = state.scope;
+            }
+            saveLocal();
+            render();
+          }
+        } catch (err) {
+          alert("Invalid JSON file: " + err.message);
+        }
+      };
+      reader.readAsText(file);
+    };
+
+    $("bundleFileInput").onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        BUNDLE = JSON.parse(reader.result);
+        loadSaved();
+        render();
+      };
+      reader.readAsText(file);
+    };
+
+    // Init
+    if (BUNDLE) {
+      loadSaved();
+      render();
+    } else {
+      $("bundleFallback").classList.remove("hidden");
+    }
+  })();
+  </script>
+</body>
+</html>

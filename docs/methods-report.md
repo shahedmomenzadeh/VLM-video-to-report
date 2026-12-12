@@ -16,7 +16,7 @@ timestamps and headers can never drift. Evaluation is teacher-referenced but not
 teacher-dependent: deterministic agreement metrics against the teacher reference
 are paired with a teacher-blind, video-grounded LLM judge (`visual-3`, using 1 FPS
 frame sampling to guarantee visual perception) that grades each report on two
-independent anchored scales (accuracy, coverage 0–2 quality). Across the complete
+independent anchored scales (accuracy, coverage 0–3 ordinal quality). Across the complete
 25-video corpus (849 chunks, 11,886 evaluations, 100% complete with 0 errors),
 assisted reporting ($s_3$) outperforms unassisted reporting ($s_1$) across all 7
 models without exception ($p < 0.001$). The domain-adapted Qwen3-VL-2B-Cataract-GRPO
@@ -385,7 +385,7 @@ cannot be excluded; pipeline-grade results use Gemini for both, and
 paper-grade numbers require an independent judge family plus a human-expert
 correlation subset. Lexical metrics reward boilerplate mimicry and are
 computed against a single teacher pass. The video-grounded judge is itself a
-model: grades are one-call outputs with sampling variance, the 0–2 quality scale is
+model: grades are one-call outputs with sampling variance, the 0–3 quality scale is
 ordinal, and borderline "material" calls (empty reports near idle
 boundaries, faint instruments) benefit from human spot checks. While the full 25-video
 corpus across all 7 models is now complete and orders the models reliably,
