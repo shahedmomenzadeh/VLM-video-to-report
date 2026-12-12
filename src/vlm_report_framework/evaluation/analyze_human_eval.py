@@ -755,6 +755,7 @@ def render_latex_snippet(results: dict) -> str:
             f"$\\kappa = {first_irr['material_kappa']:.2f}$ for material errors."
         )
 
+    n_clips = next(iter(comp.values()))["n_clips"] if comp else 0
     rows_tex = []
     for m, s in comp.items():
         m_esc = m.replace("_", "\\_")
@@ -770,7 +771,7 @@ def render_latex_snippet(results: dict) -> str:
         "\\label{sec:clinician_validation}\n\n"
         "\\begin{table}[ht]\n"
         "\\centering\n"
-        "\\caption{Blinded clinician evaluation on 40 stratified surgical chunks ($s_3$ setting) "
+        f"\\caption{{Blinded clinician evaluation on {n_clips} stratified surgical chunks ($s_3$ setting) "
         "compared against \\texttt{visual-3} scores on the identical clips (0--3 ordinal scale).}\n"
         "\\label{tab:human_eval}\n"
         "\\begin{tabular}{lcccccc}\n"
@@ -790,7 +791,7 @@ def render_latex_snippet(results: dict) -> str:
         f"{align['material_error']['percent_agree'] * 100:.1f}\\% material-error agreement "
         f"($\\kappa = {align['material_error']['cohen_kappa']:.2f}$).{irr_text}\n\n"
         "% Suggested update for Section 7.2 (Limitation #1):\n"
-        "% While our blinded clinician validation on 40 stratified chunks confirms strong alignment "
+        f"% While our blinded clinician validation on {n_clips} stratified chunks confirms strong alignment "
         "with \\texttt{visual-3}, larger multi-center surgeon panels remain important for prospective "
         "clinical deployment.\n"
     )
