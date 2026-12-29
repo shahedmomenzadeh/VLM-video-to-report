@@ -6,6 +6,7 @@ Runs under .venv-qwen3vl (also serves Lingshu-7B, same processor family).
 from __future__ import annotations
 
 import gc
+import os
 import re
 
 from . import VideoBackend
@@ -24,10 +25,19 @@ class Qwen3VLBackend(VideoBackend):
             bnb_4bit_compute_dtype=torch.float16, bnb_4bit_use_double_quant=True)
         processor = AutoProcessor.from_pretrained(
             self.model_path, trust_remote_code=True)
-        model = ModelClass.from_pretrained(
-            self.model_path, quantization_config=qcfg, device_map="auto",
-            torch_dtype=torch.float16, low_cpu_mem_usage=True,
-            trust_remote_code=True)
+        load_kwargs = dict(
+            quantization_config=qcfg,
+            device_map="auto",
+            torch_dtype=torch.float16,
+            low_cpu_mem_usage=True,
+            trust_remote_code=True,
+        )
+        if (
+            os.environ.get("DISABLE_HF_KERNELS", "1") == "1"
+            and hasattr(ModelClass, "set_use_kernels")
+        ):
+            load_kwargs["use_kernels"] = False
+        model = ModelClass.from_pretrained(self.model_path, **load_kwargs)
         model.eval()
         return processor, model
 
@@ -78,7 +88,7 @@ class Qwen3VLBackend(VideoBackend):
             # count (seen: requesting 4 from a 3-frame clip). Floor to even.
             n = max(2, (n // 2) * 2)
         last_err = None
-        with torch.no_grad():
+        with torch.inference_mode():
             while n >= 2:
                 try:
                     inputs = self._build_inputs(
