@@ -44,6 +44,152 @@ ESSENTIAL_IGNORE_PATTERNS = [
     "training_logs/*",
     "training_logs/**",
 ]
+DATASET_ALLOW_PATTERNS = [
+    "timelines/*.timeline.json",
+    "instruments/*_chunk_instruments.csv",
+    "clips/*.mp4",
+]
+DATASET_IGNORE_PATTERNS = [
+    "output-candidates/*",
+    "output-candidates/**",
+    "teacher_reports/*",
+    "teacher_reports/**",
+    "output-evaluation/*",
+    "output-evaluation/**",
+    "videos/*",
+    "videos/**",
+    "memory/*",
+    "memory/**",
+    "yolo-model/*",
+    "yolo-model/**",
+]
+EXPECTED_ALL_VIDEOS = 25
+EXPECTED_ALL_CLIPS = 849
+
+
+def _parse_videos_spec(videos_spec: str) -> list[str]:
+    return [v.strip() for v in videos_spec.split(",") if v.strip()]
+
+
+def build_dataset_allow_patterns(videos_spec: str) -> list[str]:
+    """Return HF snapshot_download allow_patterns for the requested videos."""
+    if videos_spec == "all":
+        return list(DATASET_ALLOW_PATTERNS)
+    patterns: list[str] = []
+    for vid in _parse_videos_spec(videos_spec):
+        patterns.extend([
+            f"timelines/{vid}.timeline.json",
+            f"instruments/{vid}_chunk_instruments.csv",
+            f"clips/{vid}__*.mp4",
+        ])
+    return patterns
+
+
+def is_dataset_ready(data_dir: Path, videos_spec: str) -> bool:
+    """Return True if all required frozen inputs are already staged locally."""
+    tl_dir = data_dir / "timelines"
+    inst_dir = data_dir / "instruments"
+    clips_dir = data_dir / "clips"
+    if videos_spec == "all":
+        return (
+            len(list(tl_dir.glob("*.timeline.json"))) >= EXPECTED_ALL_VIDEOS
+            and len(list(inst_dir.glob("*_chunk_instruments.csv"))) >= EXPECTED_ALL_VIDEOS
+            and len(list(clips_dir.glob("*.mp4"))) >= EXPECTED_ALL_CLIPS
+        )
+    vids = _parse_videos_spec(videos_spec)
+    if not vids:
+        return False
+    for vid in vids:
+        if not (tl_dir / f"{vid}.timeline.json").exists():
+            return False
+        if not (inst_dir / f"{vid}_chunk_instruments.csv").exists():
+            return False
+        if not any(clips_dir.glob(f"{vid}__*.mp4")):
+            return False
+    return True
+
+
+def _materialize_dataset_symlinks(data_dir: Path, videos_spec: str, repo_root: Path) -> list[str]:
+    """Symlink staged timelines, chunk instruments, and clips into repo layout."""
+    tl_dir = data_dir / "timelines"
+    inst_dir = data_dir / "instruments"
+    src_clips_dir = data_dir / "clips"
+
+    if videos_spec == "all":
+        vids = sorted(p.name.removesuffix(".timeline.json") for p in tl_dir.glob("*.timeline.json"))
+    else:
+        vids = _parse_videos_spec(videos_spec)
+
+    if not vids:
+        raise RuntimeError(f"No timelines found under {tl_dir} for videos={videos_spec!r}")
+
+    out_inst_dir = repo_root / "output-instruments"
+    out_clips_dir = repo_root / "output-teacher" / "clips"
+    out_inst_dir.mkdir(parents=True, exist_ok=True)
+    out_clips_dir.mkdir(parents=True, exist_ok=True)
+
+    for vid in vids:
+        tl_src = tl_dir / f"{vid}.timeline.json"
+        inst_src = inst_dir / f"{vid}_chunk_instruments.csv"
+        if not tl_src.exists():
+            raise FileNotFoundError(f"Missing timeline file: {tl_src}")
+        if not inst_src.exists():
+            raise FileNotFoundError(f"Missing chunk instruments CSV: {inst_src}")
+
+        vid_dir = repo_root / "videos" / vid
+        vid_dir.mkdir(parents=True, exist_ok=True)
+        for src, dst in [
+            (tl_src, vid_dir / f"{vid}.timeline.json"),
+            (inst_src, out_inst_dir / f"{vid}_chunk_instruments.csv"),
+        ]:
+            dst.unlink(missing_ok=True)
+            dst.symlink_to(src.resolve())
+
+        clips = sorted(src_clips_dir.glob(f"{vid}__*.mp4"))
+        if not clips:
+            raise FileNotFoundError(f"No clips found for {vid} under {src_clips_dir}")
+        for clip in clips:
+            dst = out_clips_dir / clip.name
+            dst.unlink(missing_ok=True)
+            dst.symlink_to(clip.resolve())
+
+    return vids
+
+
+def prepare_dataset(
+    dataset_repo: str,
+    data_dir: Path,
+    videos_spec: str,
+    token: str | None,
+    max_workers: int = 4,
+    force: bool = False,
+) -> list[str]:
+    """Download only required frozen inputs and symlink them into repo layout."""
+    if not force and is_dataset_ready(data_dir, videos_spec):
+        print(f">>> dataset already staged at {data_dir} (skipping HF download)", flush=True)
+    else:
+        from huggingface_hub import snapshot_download
+
+        allow_patterns = build_dataset_allow_patterns(videos_spec)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        print(
+            f">>> dataset sync (filtered): {dataset_repo} -> {data_dir} "
+            f"(videos={videos_spec}, max_workers={max_workers})",
+            flush=True,
+        )
+        snapshot_download(
+            repo_id=dataset_repo,
+            repo_type="dataset",
+            local_dir=str(data_dir),
+            allow_patterns=allow_patterns,
+            ignore_patterns=DATASET_IGNORE_PATTERNS,
+            max_workers=max_workers,
+            token=token,
+        )
+
+    vids = _materialize_dataset_symlinks(data_dir, videos_spec, Path.cwd())
+    print(f">>> materialized symlinks for {len(vids)} video(s)", flush=True)
+    return vids
 
 
 def count_nonempty_lines(path: Path) -> int:
@@ -302,8 +448,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description="Single-load Qwen3-VL RLVR candidate runner with HF sync."
     )
-    ap.add_argument("--model-id", required=True, help="HF repo id of the model")
-    ap.add_argument("--model-tag", required=True, help="output subfolder/zip tag")
+    ap.add_argument("--model-id", default=None, help="HF repo id of the model")
+    ap.add_argument("--model-tag", default=None, help="output subfolder/zip tag")
+    ap.add_argument("--prepare-dataset-only", action="store_true")
+    ap.add_argument("--dataset-repo", default="shahedm2001/cataract-video-to-report")
+    ap.add_argument("--data-dir", default="/tmp/hf_dataset")
+    ap.add_argument("--dataset-max-workers", type=int, default=4)
+    ap.add_argument("--force-dataset-sync", action="store_true")
     ap.add_argument("--videos", default="all", help="'all' or comma list of video ids")
     ap.add_argument("--settings", default="s1,s3", help="comma list of {s1,s3} or aliases")
     ap.add_argument("--max-frames", type=int, default=32)
@@ -323,6 +474,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    token = os.environ.get("HF_TOKEN") or None
+
+    if args.prepare_dataset_only:
+        prepare_dataset(
+            dataset_repo=args.dataset_repo,
+            data_dir=Path(args.data_dir),
+            videos_spec=args.videos,
+            token=token,
+            max_workers=args.dataset_max_workers,
+            force=args.force_dataset_sync,
+        )
+        return 0
+
+    if not args.model_id or not args.model_tag:
+        raise ValueError("--model-id and --model-tag are required unless --prepare-dataset-only is set")
 
     raw_settings = [s.strip().lower() for s in args.settings.split(",") if s.strip()]
     settings = [candidate_reports.SETTING_ALIASES.get(s, s) for s in raw_settings]
@@ -339,7 +505,6 @@ def main(argv: list[str] | None = None) -> int:
     clips_dir = resolve_clips_dir()
     outzip_path = Path(args.outzip_dir) / f"{args.model_tag}-results.zip"
     model_dir = Path(args.models_dir) / args.model_tag
-    token = os.environ.get("HF_TOKEN") or None
 
     print(
         f">>> run_rlvr_kaggle: model_tag={args.model_tag} model_id={args.model_id} "
