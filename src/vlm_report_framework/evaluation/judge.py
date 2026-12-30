@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,7 +50,15 @@ CLIPS = REPO / "output-teacher" / "clips"
 RUBRIC_VERSION = "visual-3"
 
 FRAME_FPS = 1
-MAX_FRAMES = 120  # safety cap only; longest observed chunk is ~61 s
+MAX_FRAMES = 36  # default ceiling; clips > 36s are uniformly sampled across full duration
+_FFMPEG_EXTRACT_CAP = 300  # extract full clip at 1 fps before uniform downsampling
+
+
+def _resolve_max_frames() -> int:
+    raw = os.environ.get("JUDGE_MAX_FRAMES") or os.environ.get("MAX_FRAMES")
+    if raw is None or not str(raw).strip():
+        return MAX_FRAMES
+    return max(1, int(raw))
 
 JUDGE_SYSTEM = """You are an expert cataract surgeon reviewing ONE short intraoperative video clip together with a candidate clinical report written about that clip. Judge how faithfully the report describes the clip. You see a sequence of frames sampled at 1 frame per second from the clip, in temporal order; you are additionally given the clip's verified surgical phase and the complete instrument vocabulary as context — grade what the frames actually show. Grade content, not style.
 
@@ -122,39 +133,104 @@ def _phase_block(phase: str) -> str:
             f"({PHASE_NAMES.get(phase, '?')})")
 
 
-@lru_cache(maxsize=16)
-def clip_frames(clip: Path) -> tuple[bytes, ...]:
-    """The frozen clip sampled at 1 fps, in temporal order (JPEG bytes).
+def clip_frames(clip: Path, max_frames: int | None = None) -> tuple[bytes, ...]:
+    """The frozen clip sampled at 1 fps (uniformly downsampled to max_frames
+    when longer than max_frames / FRAME_FPS seconds), in temporal order.
 
     The gateway silently drops video_url content parts (verified 2026-10-19:
     neutral "what do you see" probes described unrelated videos while the
     same frames sent as images were described correctly), so the judge sees
     stills instead of the raw video.
     """
-    with tempfile.TemporaryDirectory(prefix="judgeframes-") as td:
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(clip),
-             "-vf", f"fps={FRAME_FPS}", "-frames:v", str(MAX_FRAMES),
-             "-f", "image2", f"{td}/f%04d.jpg"],
-            check=True, timeout=120)
-        frames = sorted(Path(td).glob("f*.jpg"))
-        if not frames:
+    cap_frames = max(1, int(max_frames)) if max_frames is not None else _resolve_max_frames()
+    return _clip_frames_cached(clip, cap_frames)
+
+
+@lru_cache(maxsize=16)
+def _clip_frames_cached(clip: Path, cap_frames: int) -> tuple[bytes, ...]:
+
+    if shutil.which("ffmpeg"):
+        with tempfile.TemporaryDirectory(prefix="judgeframes-") as td:
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(clip),
+                 "-vf", f"fps={FRAME_FPS}", "-frames:v", str(max(_FFMPEG_EXTRACT_CAP, cap_frames)),
+                 "-f", "image2", f"{td}/f%04d.jpg"],
+                check=True, timeout=120)
+            frames = sorted(Path(td).glob("f*.jpg"))
+            if not frames:
+                raise RuntimeError(f"no frames decoded from {clip}")
+            if len(frames) > cap_frames:
+                idxs = [
+                    min(len(frames) - 1, int((k + 0.5) * len(frames) / cap_frames))
+                    for k in range(cap_frames)
+                ]
+                frames = [frames[i] for i in idxs]
+            return tuple(p.read_bytes() for p in frames)
+
+    # Fallback when ffmpeg is unavailable in PATH (e.g. WSL without system ffmpeg)
+    import cv2
+    from PIL import Image
+
+    cap = cv2.VideoCapture(str(clip))
+    if not cap.isOpened():
+        raise RuntimeError(f"cannot open clip {clip}")
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 5.0
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if total <= 0:
             raise RuntimeError(f"no frames decoded from {clip}")
-        return tuple(p.read_bytes() for p in frames)
+        dur = total / fps if fps > 0 else 0.0
+        if dur <= cap_frames / FRAME_FPS:
+            n_want = max(1, int(round(dur * FRAME_FPS)) if dur >= 1.0 else 1)
+            secs = [
+                min(max(0.0, dur - 1e-3), (k + 0.5) / FRAME_FPS)
+                for k in range(n_want)
+            ]
+        else:
+            secs = [
+                min(max(0.0, dur - 1e-3), (k + 0.5) * dur / cap_frames)
+                for k in range(cap_frames)
+            ]
+        out: list[bytes] = []
+        for sec in secs:
+            idx = min(max(0, total - 1), int(round(sec * fps)))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=85)
+            out.append(buf.getvalue())
+        if not out:
+            raise RuntimeError(f"no frames decoded from {clip}")
+        return tuple(out)
+    finally:
+        cap.release()
 
 
 def _client():
     from openai import OpenAI
-    return OpenAI(base_url=BASE_URL, api_key="not-needed")
+    base_url = os.environ.get("JUDGE_BASE_URL") or BASE_URL
+    api_key = os.environ.get("JUDGE_API_KEY") or "not-needed"
+    return OpenAI(base_url=base_url, api_key=api_key)
 
 
 def _call(client, model: str, user: str, clip: Path,
-          max_tokens: int = 400) -> tuple[str, float]:
-    """One multimodal call: text + 1 fps frames from the frozen clip."""
-    frames = clip_frames(clip)
+          max_tokens: int | None = None) -> tuple[str, float]:
+    """One multimodal call: text + up to MAX_FRAMES frames from the frozen clip."""
+    if max_tokens is None:
+        max_tokens = int(os.environ.get("JUDGE_MAX_TOKENS", "400"))
+    cap_frames = _resolve_max_frames()
+    frames = clip_frames(clip, cap_frames)
+    sampling_note = (
+        f"sampled at {FRAME_FPS} frame per second"
+        if len(frames) < cap_frames
+        else "sampled uniformly across the clip"
+    )
     content = [{"type": "text",
                 "text": user + (f"\n\nThe clip is provided as {len(frames)} "
-                                "frames sampled at 1 frame per second, in "
+                                f"frames {sampling_note}, in "
                                 "temporal order.")}]
     content += [{"type": "image_url",
                  "image_url": {"url": "data:image/jpeg;base64,"
