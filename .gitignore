@@ -59,3 +59,6 @@ output-readable/
 # Double-blind human evaluation kit (copied clips) & private unblinding key
 human_eval_kit/
 human_eval_private/
+
+# Local judge API keys (do NOT commit)
+gemini_judge_keys.txt

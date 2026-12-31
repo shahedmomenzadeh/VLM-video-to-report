@@ -45,7 +45,16 @@ DEFAULT_VIDEO_FPS = 0.5
 DEFAULT_MAX_FRAMES = 64
 DEFAULT_MAX_WIDTH = 640
 DEFAULT_MAX_TOKENS = 2048
+DEFAULT_THINKING_LEVEL = "low"
+DEFAULT_GOOGLE_TIMEOUT_S = 150
 FILE_CACHE_TTL_S = 44 * 3600  # Gemini Files API retains uploads for 48h
+HF_SYNC_FILES = (
+    "whole_video_judgments.jsonl",
+    "whole_video_summary.md",
+    "whole_video_summary.json",
+    "quota_state.json",
+    "gemini_file_cache.json",
+)
 
 OUT_EVAL = REPO / "output-evaluation"
 CAND_DIR = REPO / "output-candidates"
@@ -101,8 +110,14 @@ def _fmt_mmss(sec: float) -> str:
     return f"{int(sec // 60):02d}:{int(sec % 60):02d}"
 
 
-def _utc_today() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _quota_day() -> str:
+    """Return current date in America/Los_Angeles (Google AI RPD reset timezone), UTC fallback."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def _key_id(key: str) -> str:
@@ -378,7 +393,7 @@ class QuotaWaterfall:
         self.state_path = state_path
         self._clock = clock
         self._sleep = sleeper
-        self._today = _utc_today()
+        self._today = _quota_day()
 
         # Per-key alternating cursor so models split traffic ~50/50 under each key
         self._model_cursor: list[int] = [0] * len(self.keys)
@@ -443,8 +458,8 @@ class QuotaWaterfall:
         before rolling over to the next key.
         """
         while True:
-            # Refresh UTC day rollover
-            cur_day = _utc_today()
+            # Refresh quota day rollover (midnight Pacific Time)
+            cur_day = _quota_day()
             if cur_day != self._today:
                 self._today = cur_day
                 self._cooldown_until.clear()
@@ -482,13 +497,13 @@ class QuotaWaterfall:
             if not any_daily_left:
                 raise AllQuotasExhausted(
                     f"All {len(self.keys)} key(s) x {len(self.models)} model(s) "
-                    f"exhausted for UTC date {self._today}."
+                    f"exhausted for quota date {self._today}."
                 )
 
     def report_error(self, key_idx: int, model: str, exc: Exception) -> str:
         """Classify API error and update cooldown / daily exhaustion state.
 
-        Returns 'daily', 'rpm', or 'other'.
+        Returns 'daily', 'rpm', 'transient', or 'other'.
         """
         msg = str(exc).lower()
         now = self._clock()
@@ -499,23 +514,42 @@ class QuotaWaterfall:
             or "rate" in msg
             or "limit" in msg
         )
+        is_per_minute = "per minute" in msg or "perminute" in msg
         is_daily = (
-            "per day" in msg
-            or "daily" in msg
-            or "rpd" in msg
-            or "perday" in msg
-            or "free_tier_requests" in msg
-            or ("insufficient" in msg and ("credit" in msg or "balance" in msg))
-            or "402" in msg
+            (not is_per_minute)
+            and (
+                "per day" in msg
+                or "perday" in msg
+                or "daily" in msg
+                or "rpd" in msg
+            )
+        ) or (
+            "insufficient" in msg and ("credit" in msg or "balance" in msg)
+        ) or "402" in msg
+        is_transient = (
+            "503" in msg
+            or "504" in msg
+            or "unavailable" in msg
+            or "deadline_exceeded" in msg
+            or "timed out" in msg
+            or "timeout" in msg
+            or "server disconnected" in msg
         )
         if is_daily:
             rec = self._slot_record(key_idx, model)
             rec["exhausted"] = True
             self._save_state()
             return "daily"
+        # Non-daily failures do not consume local RPD count
+        rec = self._slot_record(key_idx, model)
+        rec["count"] = max(0, int(rec.get("count", 0)) - 1)
+        self._save_state()
         if is_quota:
             self._cooldown_until[(key_idx, model)] = now + 65.0
             return "rpm"
+        if is_transient:
+            self._cooldown_until[(key_idx, model)] = now + 20.0
+            return "transient"
         return "other"
 
 
@@ -531,11 +565,17 @@ class GoogleVideoJudge:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         file_cache_path: Path | None = None,
         delete_remote_videos: bool = False,
+        thinking_level: str = DEFAULT_THINKING_LEVEL,
+        timeout_s: int = DEFAULT_GOOGLE_TIMEOUT_S,
+        api_version: str = "v1beta",
     ) -> None:
         self.video_fps = float(video_fps)
         self.max_tokens = int(max_tokens)
         self.file_cache_path = file_cache_path
         self.delete_remote_videos = bool(delete_remote_videos)
+        self.thinking_level = (thinking_level or "").strip().lower()
+        self.timeout_s = int(timeout_s)
+        self.api_version = api_version
         self._clients: dict[str, Any] = {}
         self._file_cache: dict[str, dict[str, Any]] = self._load_cache()
 
@@ -560,11 +600,19 @@ class GoogleVideoJudge:
         if kid not in self._clients:
             try:
                 from google import genai
+                from google.genai import types
             except ImportError as exc:
                 raise RuntimeError(
                     "Missing google-genai SDK. Install it with: pip install google-genai"
                 ) from exc
-            self._clients[kid] = genai.Client(api_key=api_key)
+            self._clients[kid] = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    api_version=self.api_version,
+                    timeout=int(self.timeout_s * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
         return self._clients[kid]
 
     def _ensure_uploaded(self, api_key: str, video_id: str, video_path: Path) -> tuple[str, str, str]:
@@ -628,6 +676,16 @@ class GoogleVideoJudge:
         client = self._get_client(api_key)
         _, uri, mime = self._ensure_uploaded(api_key, video_id, video_path)
         t0 = time.time()
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": WHOLE_VIDEO_SYSTEM,
+            "temperature": 0.0,
+            "max_output_tokens": self.max_tokens,
+            "response_mime_type": "application/json",
+        }
+        if self.thinking_level and self.thinking_level != "none":
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                thinking_level=getattr(types.ThinkingLevel, self.thinking_level.upper())
+            )
         resp = client.models.generate_content(
             model=model,
             contents=types.Content(
@@ -639,12 +697,7 @@ class GoogleVideoJudge:
                     types.Part(text=user_prompt),
                 ]
             ),
-            config=types.GenerateContentConfig(
-                system_instruction=WHOLE_VIDEO_SYSTEM,
-                temperature=0.0,
-                max_output_tokens=self.max_tokens,
-                response_mime_type="application/json",
-            ),
+            config=types.GenerateContentConfig(**cfg_kwargs),
         )
         dt = time.time() - t0
         um = getattr(resp, "usage_metadata", None)
@@ -652,6 +705,7 @@ class GoogleVideoJudge:
             "latency_s": round(dt, 2),
             "prompt_tokens": getattr(um, "prompt_token_count", None) if um else None,
             "completion_tokens": getattr(um, "candidates_token_count", None) if um else None,
+            "thoughts_tokens": getattr(um, "thoughts_token_count", None) if um else None,
             "total_tokens": getattr(um, "total_token_count", None) if um else None,
             "input_mode": f"video@{self.video_fps}fps",
         }
@@ -881,6 +935,101 @@ def write_summary(run_dir: Path) -> dict[str, Any]:
 # ── CLI & Orchestration ──────────────────────────────────────────────────────
 
 
+def _hf_pull_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True) -> None:
+    """Create HF results dataset repo (if missing) and safely merge remote state."""
+    if not repo_id:
+        return
+    try:
+        from huggingface_hub import HfApi, hf_hub_download
+
+        token = os.environ.get("HF_TOKEN") or None
+        api = HfApi(token=token)
+        api.create_repo(repo_id=repo_id, repo_type="dataset", private=private, exist_ok=True)
+        remote_files = set(api.list_repo_files(repo_id=repo_id, repo_type="dataset"))
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. whole_video_judgments.jsonl: merge by (video_id, tag, setting); local valid wins
+        rem_j = f"{run_id}/whole_video_judgments.jsonl"
+        if rem_j in remote_files:
+            dl = Path(hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=rem_j, token=token))
+            local_j = run_dir / "whole_video_judgments.jsonl"
+            rem_map = load_completed(dl)
+            loc_map = load_completed(local_j)
+            merged = dict(rem_map)
+            for k, row in loc_map.items():
+                if k not in merged or (not row.get("error")) or merged[k].get("error"):
+                    merged[k] = row
+            tmp = local_j.with_suffix(".jsonl.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                for row in merged.values():
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            os.replace(tmp, local_j)
+            print(f">>> [hf] pulled {rem_j} (merged={len(merged)} rows)", flush=True)
+
+        # 2. quota_state.json: merge max(count) and OR(exhausted)
+        rem_q = f"{run_id}/quota_state.json"
+        if rem_q in remote_files:
+            dl = Path(hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=rem_q, token=token))
+            local_q = run_dir / "quota_state.json"
+            r_state = json.loads(dl.read_text(encoding="utf-8"))
+            l_state = json.loads(local_q.read_text(encoding="utf-8")) if local_q.exists() else {}
+            for day, keys_d in r_state.items():
+                dst_day = l_state.setdefault(day, {})
+                for kid, mods_d in keys_d.items():
+                    dst_k = dst_day.setdefault(kid, {})
+                    for mod, rec in mods_d.items():
+                        cur = dst_k.setdefault(mod, {"count": 0, "exhausted": False})
+                        cur["count"] = max(int(cur.get("count", 0)), int(rec.get("count", 0)))
+                        cur["exhausted"] = bool(cur.get("exhausted") or rec.get("exhausted"))
+            tmp = local_q.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(l_state, indent=2), encoding="utf-8")
+            os.replace(tmp, local_q)
+            print(f">>> [hf] pulled {rem_q}", flush=True)
+
+        # 3. gemini_file_cache.json: keep entry with latest uploaded_at
+        rem_c = f"{run_id}/gemini_file_cache.json"
+        if rem_c in remote_files:
+            dl = Path(hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=rem_c, token=token))
+            local_c = run_dir / "gemini_file_cache.json"
+            r_cache = json.loads(dl.read_text(encoding="utf-8"))
+            l_cache = json.loads(local_c.read_text(encoding="utf-8")) if local_c.exists() else {}
+            for ck, rec in r_cache.items():
+                if ck not in l_cache or float(rec.get("uploaded_at", 0.0)) > float(l_cache[ck].get("uploaded_at", 0.0)):
+                    l_cache[ck] = rec
+            tmp = local_c.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(l_cache, indent=2), encoding="utf-8")
+            os.replace(tmp, local_c)
+            print(f">>> [hf] pulled {rem_c}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f">>> [hf] WARN pull failed (continuing locally): {exc}", flush=True)
+
+
+def _hf_push_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True) -> None:
+    """Upload ONLY safe judge artifacts under <run_id>/ to an HF dataset repo."""
+    if not repo_id:
+        return
+    try:
+        from huggingface_hub import HfApi
+
+        token = os.environ.get("HF_TOKEN") or None
+        api = HfApi(token=token)
+        api.create_repo(repo_id=repo_id, repo_type="dataset", private=private, exist_ok=True)
+        present = [name for name in HF_SYNC_FILES if (run_dir / name).exists()]
+        if not present:
+            return
+        api.upload_folder(
+            repo_id=repo_id,
+            repo_type="dataset",
+            folder_path=str(run_dir),
+            path_in_repo=run_id,
+            allow_patterns=list(HF_SYNC_FILES),
+            commit_message=f"Sync {run_id} whole-video judge results",
+        )
+        print(f">>> [hf] synced {len(present)} file(s) -> {repo_id}/{run_id}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f">>> [hf] WARN push failed (continuing locally): {exc}", flush=True)
+
+
 def _resolve_videos(spec: str) -> list[str]:
     if spec == "all":
         return sorted(p.name for p in VIDEOS_DIR.glob("PH_*") if p.is_dir())
@@ -904,6 +1053,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--keys-file", default=None, help="path to file with one API key per line")
     ap.add_argument("--base-url", default="", help="OpenAI-compatible base URL (for --backend openai)")
     ap.add_argument("--video-fps", type=float, default=DEFAULT_VIDEO_FPS, help="Google VideoMetadata fps")
+    ap.add_argument(
+        "--thinking-level",
+        choices=("minimal", "low", "medium", "high", "none"),
+        default=DEFAULT_THINKING_LEVEL,
+        help="Google ThinkingConfig level (default: low)",
+    )
+    ap.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_GOOGLE_TIMEOUT_S,
+        help="Google API request timeout in seconds (default: 150)",
+    )
+    ap.add_argument("--hf-results-repo", default="", help="Optional HF dataset repo for auto-resume & sync")
+    ap.add_argument("--hf-sync-every", type=int, default=5, help="Push results to HF every N valid judgments")
+    ap.add_argument("--hf-public", action="store_true", help="Create HF results repo as public instead of private")
     ap.add_argument("--max-frames", type=int, default=DEFAULT_MAX_FRAMES, help="OpenAI stratified keyframe cap")
     ap.add_argument("--max-width", type=int, default=DEFAULT_MAX_WIDTH, help="OpenAI max frame width in px")
     ap.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
@@ -952,6 +1116,8 @@ def main(argv: list[str] | None = None) -> int:
             max_tokens=args.max_tokens,
             file_cache_path=run_dir / "gemini_file_cache.json",
             delete_remote_videos=args.delete_remote_videos,
+            thinking_level=args.thinking_level,
+            timeout_s=args.timeout,
         )
     else:
         base_url = args.base_url or os.environ.get("JUDGE_BASE_URL", "")
@@ -963,6 +1129,9 @@ def main(argv: list[str] | None = None) -> int:
             max_width=args.max_width,
             max_tokens=args.max_tokens,
         )
+
+    if args.hf_results_repo:
+        _hf_pull_run(args.hf_results_repo, args.run_id, run_dir, private=not args.hf_public)
 
     waterfall = QuotaWaterfall(
         keys=keys,
@@ -1057,6 +1226,9 @@ def main(argv: list[str] | None = None) -> int:
                         f"model={model} k={key_idx} ({meta['latency_s']}s)",
                         flush=True,
                     )
+                    if args.hf_results_repo and args.hf_sync_every > 0 and done_ok % args.hf_sync_every == 0:
+                        write_summary(run_dir)
+                        _hf_push_run(args.hf_results_repo, args.run_id, run_dir, private=not args.hf_public)
                     break
                 except Exception as exc:  # noqa: BLE001
                     last_err = str(exc)[:300]
@@ -1087,6 +1259,8 @@ def main(argv: list[str] | None = None) -> int:
         if cur_vid and args.backend == "google" and cur_key_used:
             backend.delete_cached_video(cur_key_used, cur_vid)
         summary = write_summary(run_dir)
+        if args.hf_results_repo:
+            _hf_push_run(args.hf_results_repo, args.run_id, run_dir, private=not args.hf_public)
         print(
             f">>> done_ok={done_ok} done_err={done_err} total_valid={summary['total_valid']} "
             f"-> {run_dir / 'whole_video_summary.md'}",
