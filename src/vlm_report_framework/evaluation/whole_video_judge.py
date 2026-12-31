@@ -935,7 +935,18 @@ def write_summary(run_dir: Path) -> dict[str, Any]:
 # ── CLI & Orchestration ──────────────────────────────────────────────────────
 
 
-def _hf_pull_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True) -> None:
+def _hf_remote_dir(run_id: str, path_prefix: str = "output-evaluation") -> str:
+    pref = (path_prefix or "").strip("/")
+    return f"{pref}/{run_id}" if pref else run_id
+
+
+def _hf_pull_run(
+    repo_id: str,
+    run_id: str,
+    run_dir: Path,
+    private: bool = True,
+    path_prefix: str = "output-evaluation",
+) -> None:
     """Create HF results dataset repo (if missing) and safely merge remote state."""
     if not repo_id:
         return
@@ -945,11 +956,12 @@ def _hf_pull_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True)
         token = os.environ.get("HF_TOKEN") or None
         api = HfApi(token=token)
         api.create_repo(repo_id=repo_id, repo_type="dataset", private=private, exist_ok=True)
+        remote_dir = _hf_remote_dir(run_id, path_prefix)
         remote_files = set(api.list_repo_files(repo_id=repo_id, repo_type="dataset"))
         run_dir.mkdir(parents=True, exist_ok=True)
 
         # 1. whole_video_judgments.jsonl: merge by (video_id, tag, setting); local valid wins
-        rem_j = f"{run_id}/whole_video_judgments.jsonl"
+        rem_j = f"{remote_dir}/whole_video_judgments.jsonl"
         if rem_j in remote_files:
             dl = Path(hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=rem_j, token=token))
             local_j = run_dir / "whole_video_judgments.jsonl"
@@ -967,7 +979,7 @@ def _hf_pull_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True)
             print(f">>> [hf] pulled {rem_j} (merged={len(merged)} rows)", flush=True)
 
         # 2. quota_state.json: merge max(count) and OR(exhausted)
-        rem_q = f"{run_id}/quota_state.json"
+        rem_q = f"{remote_dir}/quota_state.json"
         if rem_q in remote_files:
             dl = Path(hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=rem_q, token=token))
             local_q = run_dir / "quota_state.json"
@@ -987,7 +999,7 @@ def _hf_pull_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True)
             print(f">>> [hf] pulled {rem_q}", flush=True)
 
         # 3. gemini_file_cache.json: keep entry with latest uploaded_at
-        rem_c = f"{run_id}/gemini_file_cache.json"
+        rem_c = f"{remote_dir}/gemini_file_cache.json"
         if rem_c in remote_files:
             dl = Path(hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=rem_c, token=token))
             local_c = run_dir / "gemini_file_cache.json"
@@ -1004,8 +1016,14 @@ def _hf_pull_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True)
         print(f">>> [hf] WARN pull failed (continuing locally): {exc}", flush=True)
 
 
-def _hf_push_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True) -> None:
-    """Upload ONLY safe judge artifacts under <run_id>/ to an HF dataset repo."""
+def _hf_push_run(
+    repo_id: str,
+    run_id: str,
+    run_dir: Path,
+    private: bool = True,
+    path_prefix: str = "output-evaluation",
+) -> None:
+    """Upload ONLY safe judge artifacts under <path_prefix>/<run_id>/ to an HF dataset repo."""
     if not repo_id:
         return
     try:
@@ -1017,15 +1035,16 @@ def _hf_push_run(repo_id: str, run_id: str, run_dir: Path, private: bool = True)
         present = [name for name in HF_SYNC_FILES if (run_dir / name).exists()]
         if not present:
             return
+        remote_dir = _hf_remote_dir(run_id, path_prefix)
         api.upload_folder(
             repo_id=repo_id,
             repo_type="dataset",
             folder_path=str(run_dir),
-            path_in_repo=run_id,
+            path_in_repo=remote_dir,
             allow_patterns=list(HF_SYNC_FILES),
-            commit_message=f"Sync {run_id} whole-video judge results",
+            commit_message=f"Sync {remote_dir} whole-video judge results",
         )
-        print(f">>> [hf] synced {len(present)} file(s) -> {repo_id}/{run_id}", flush=True)
+        print(f">>> [hf] synced {len(present)} file(s) -> {repo_id}/{remote_dir}", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f">>> [hf] WARN push failed (continuing locally): {exc}", flush=True)
 
@@ -1066,6 +1085,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Google API request timeout in seconds (default: 150)",
     )
     ap.add_argument("--hf-results-repo", default="", help="Optional HF dataset repo for auto-resume & sync")
+    ap.add_argument(
+        "--hf-path-prefix",
+        default="output-evaluation",
+        help="Path prefix inside --hf-results-repo (default: output-evaluation)",
+    )
     ap.add_argument("--hf-sync-every", type=int, default=5, help="Push results to HF every N valid judgments")
     ap.add_argument("--hf-public", action="store_true", help="Create HF results repo as public instead of private")
     ap.add_argument("--max-frames", type=int, default=DEFAULT_MAX_FRAMES, help="OpenAI stratified keyframe cap")
@@ -1131,7 +1155,13 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.hf_results_repo:
-        _hf_pull_run(args.hf_results_repo, args.run_id, run_dir, private=not args.hf_public)
+        _hf_pull_run(
+            args.hf_results_repo,
+            args.run_id,
+            run_dir,
+            private=not args.hf_public,
+            path_prefix=args.hf_path_prefix,
+        )
 
     waterfall = QuotaWaterfall(
         keys=keys,
@@ -1228,7 +1258,13 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if args.hf_results_repo and args.hf_sync_every > 0 and done_ok % args.hf_sync_every == 0:
                         write_summary(run_dir)
-                        _hf_push_run(args.hf_results_repo, args.run_id, run_dir, private=not args.hf_public)
+                        _hf_push_run(
+                            args.hf_results_repo,
+                            args.run_id,
+                            run_dir,
+                            private=not args.hf_public,
+                            path_prefix=args.hf_path_prefix,
+                        )
                     break
                 except Exception as exc:  # noqa: BLE001
                     last_err = str(exc)[:300]
@@ -1260,7 +1296,13 @@ def main(argv: list[str] | None = None) -> int:
             backend.delete_cached_video(cur_key_used, cur_vid)
         summary = write_summary(run_dir)
         if args.hf_results_repo:
-            _hf_push_run(args.hf_results_repo, args.run_id, run_dir, private=not args.hf_public)
+            _hf_push_run(
+                args.hf_results_repo,
+                args.run_id,
+                run_dir,
+                private=not args.hf_public,
+                path_prefix=args.hf_path_prefix,
+            )
         print(
             f">>> done_ok={done_ok} done_err={done_err} total_valid={summary['total_valid']} "
             f"-> {run_dir / 'whole_video_summary.md'}",

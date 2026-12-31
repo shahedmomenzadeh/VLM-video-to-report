@@ -159,11 +159,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--dataset-repo", default="shahedm2001/cataract-video-to-report")
     ap.add_argument(
         "--rlvr-candidates-repo",
-        default="shahedm2001/cataract-video-to-report-rlvr-candidates",
+        default="",
+        help="Optional extra repo with *-results.zip (empty now that all 11 models live in --dataset-repo)",
     )
     ap.add_argument(
         "--hf-results-repo",
-        default="shahedm2001/cataract-video-to-report-onepass-judge",
+        default="shahedm2001/cataract-video-to-report",
+    )
+    ap.add_argument(
+        "--hf-path-prefix",
+        default="output-evaluation",
     )
     ap.add_argument("--hf-sync-every", type=int, default=5)
     ap.add_argument("--keys-file", default=None)
@@ -211,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         "--max-tokens", str(args.max_tokens),
         "--max-attempts", str(args.max_attempts),
         "--hf-results-repo", args.hf_results_repo,
+        "--hf-path-prefix", args.hf_path_prefix,
         "--hf-sync-every", str(args.hf_sync_every),
     ]
     if args.tags:

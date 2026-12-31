@@ -69,7 +69,8 @@ PYTHONPATH=src python3 src/vlm_report_framework/evaluation/whole_video_judge.py 
   --rpm 5 --rpd 20 \
   --video-fps 0.5 \
   --thinking-level low --timeout 150 --max-tokens 4096 \
-  --hf-results-repo shahedm2001/cataract-video-to-report-onepass-judge \
+  --hf-results-repo shahedm2001/cataract-video-to-report \
+  --hf-path-prefix output-evaluation \
   --hf-sync-every 5 \
   --videos all \
   --tags qwen3vl-2b-grpo,qwen3vl-2b-rlvr-vanilla,qwen3vl-2b-rlvr-noluffy,qwen3vl-2b-rlvr-full \
@@ -79,18 +80,19 @@ PYTHONPATH=src python3 src/vlm_report_framework/evaluation/whole_video_judge.py 
 Key reliability flags (Google AI backend uses `api_version="v1beta"`):
 - `--thinking-level` (`minimal`, `low`, `medium`, `high`, `none`; default `low`) — prevents unbounded thinking stalls on long surgical videos.
 - `--timeout` (default `150` seconds) — per-request timeout with `attempts=1` inside the SDK so `QuotaWaterfall` fails over cleanly on `503`/`504`/timeouts (`20s` cooldown) without burning local RPD.
-- `--hf-results-repo` & `--hf-sync-every` (default `5`) — pulls and merges prior `whole_video_judgments.jsonl`, `quota_state.json`, and `gemini_file_cache.json` on startup, and syncs those safe artifacts (plus `whole_video_summary.{md,json}`) periodically and on exit. Daily quota rollover uses `America/Los_Angeles` (Pacific Time).
+- `--hf-results-repo`, `--hf-path-prefix` (default `output-evaluation`), & `--hf-sync-every` (default `5`) — pulls and merges prior `whole_video_judgments.jsonl`, `quota_state.json`, and `gemini_file_cache.json` on startup, and syncs those safe artifacts (plus `whole_video_summary.{md,json}`) under `<hf-path-prefix>/<run-id>/` periodically and on exit. Daily quota rollover uses `America/Los_Angeles` (Pacific Time).
 
 ### A2. Cloud Runner (Google Colab / Kaggle, CPU-only)
 
-`kaggle_run/run_onepass_judge_cloud.py` downloads only the requested full videos, timelines, and `*_reports.jsonl` files from Hugging Face (400 files for `--videos all` or 16 files for 1 video, instead of 27,531), extracts the 4 RLVR/SFT-v2 candidate zips, and runs `whole_video_judge.py` with HF auto-resume/sync:
+`kaggle_run/run_onepass_judge_cloud.py` downloads only the requested full videos, timelines, and `*_reports.jsonl` files from Hugging Face (all 11 models live in `shahedm2001/cataract-video-to-report/output-candidates/`), and runs `whole_video_judge.py` with HF auto-resume/sync into `output-evaluation/<run-id>/`:
 
 ```bash
 python3 kaggle_run/run_onepass_judge_cloud.py \
   --videos PH_0002_2932_S2 \
   --run-id onepass_all11_gemini \
   --models gemini-helium,gemini-4-hydrogen \
-  --hf-results-repo shahedm2001/cataract-video-to-report-onepass-judge \
+  --hf-results-repo shahedm2001/cataract-video-to-report \
+  --hf-path-prefix output-evaluation \
   --hf-sync-every 5
 ```
 
