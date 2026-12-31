@@ -27,6 +27,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from collections import defaultdict, deque
@@ -46,7 +48,8 @@ DEFAULT_MAX_FRAMES = 64
 DEFAULT_MAX_WIDTH = 640
 DEFAULT_MAX_TOKENS = 2048
 DEFAULT_THINKING_LEVEL = "low"
-DEFAULT_GOOGLE_TIMEOUT_S = 150
+DEFAULT_GOOGLE_TIMEOUT_S = 300
+DEFAULT_MEDIA_RESOLUTION = "low"
 FILE_CACHE_TTL_S = 44 * 3600  # Gemini Files API retains uploads for 48h
 HF_SYNC_FILES = (
     "whole_video_judgments.jsonl",
@@ -556,6 +559,38 @@ class QuotaWaterfall:
 # ── Backends ─────────────────────────────────────────────────────────────────
 
 
+def _prepare_video_for_upload(video_id: str, video_path: Path, strip_audio: bool) -> Path:
+    """Losslessly remux video-only MP4 (-c:v copy -an) if ffmpeg is available."""
+    if not strip_audio or not shutil.which("ffmpeg"):
+        return video_path
+    out_dir = Path("/tmp/vlm_noaudio")
+    out_path = out_dir / f"{video_id}_noaudio.mp4"
+    if out_path.exists() and out_path.stat().st_size > 0:
+        return out_path
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_dir / f"{video_id}_noaudio.part.mp4"
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", str(video_path),
+                "-c:v", "copy", "-an",
+                "-movflags", "+faststart",
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+            os.replace(tmp_path, out_path)
+            return out_path
+        tmp_path.unlink(missing_ok=True)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+    return video_path
+
+
 class GoogleVideoJudge:
     """Native Google AI (google-genai) full-video upload + VideoMetadata(fps)."""
 
@@ -568,6 +603,10 @@ class GoogleVideoJudge:
         thinking_level: str = DEFAULT_THINKING_LEVEL,
         timeout_s: int = DEFAULT_GOOGLE_TIMEOUT_S,
         api_version: str = "v1beta",
+        upload_every_request: bool = False,
+        strip_audio: bool = True,
+        media_resolution: str = DEFAULT_MEDIA_RESOLUTION,
+        use_stream: bool = True,
     ) -> None:
         self.video_fps = float(video_fps)
         self.max_tokens = int(max_tokens)
@@ -576,6 +615,10 @@ class GoogleVideoJudge:
         self.thinking_level = (thinking_level or "").strip().lower()
         self.timeout_s = int(timeout_s)
         self.api_version = api_version
+        self.upload_every_request = bool(upload_every_request)
+        self.strip_audio = bool(strip_audio)
+        self.media_resolution = (media_resolution or "unspecified").strip().lower()
+        self.use_stream = bool(use_stream)
         self._clients: dict[str, Any] = {}
         self._file_cache: dict[str, dict[str, Any]] = self._load_cache()
 
@@ -615,10 +658,33 @@ class GoogleVideoJudge:
             )
         return self._clients[kid]
 
-    def _ensure_uploaded(self, api_key: str, video_id: str, video_path: Path) -> tuple[str, str, str]:
+    def _upload_fresh(self, api_key: str, video_id: str, upload_path: Path) -> tuple[str, str, str]:
+        """Upload video file to Gemini Files API and poll until ACTIVE."""
+        kid = _key_id(api_key)
+        client = self._get_client(api_key)
+        print(
+            f"    [google] uploading {video_id} ({upload_path.stat().st_size / 1e6:.1f} MB) for key {kid[:6]}...",
+            flush=True,
+        )
+        vf = client.files.upload(file=str(upload_path))
+        while getattr(vf, "state", None) and vf.state.name == "PROCESSING":
+            time.sleep(5)
+            vf = client.files.get(name=vf.name)
+        if getattr(vf, "state", None) and vf.state.name != "ACTIVE":
+            raise RuntimeError(f"Gemini file processing failed for {video_id}: {vf.state.name}")
+        mime = getattr(vf, "mime_type", None) or "video/mp4"
+        return vf.name, vf.uri, mime
+
+    def _ensure_uploaded(
+        self,
+        api_key: str,
+        video_id: str,
+        upload_path: Path,
+        is_noaudio: bool = False,
+    ) -> tuple[str, str, str]:
         """Return (name, uri, mime_type), reusing ACTIVE cached uploads per key."""
         kid = _key_id(api_key)
-        cache_key = f"{kid}::{video_id}"
+        cache_key = f"{kid}::{video_id}{'::noaudio' if is_noaudio else ''}"
         client = self._get_client(api_key)
         now = time.time()
 
@@ -631,37 +697,32 @@ class GoogleVideoJudge:
             except Exception:
                 pass
 
-        print(f"    [google] uploading {video_id} ({video_path.stat().st_size / 1e6:.1f} MB) for key {kid[:6]}...", flush=True)
-        vf = client.files.upload(file=str(video_path))
-        while getattr(vf, "state", None) and vf.state.name == "PROCESSING":
-            time.sleep(5)
-            vf = client.files.get(name=vf.name)
-        if getattr(vf, "state", None) and vf.state.name != "ACTIVE":
-            raise RuntimeError(f"Gemini file processing failed for {video_id}: {vf.state.name}")
-
-        mime = getattr(vf, "mime_type", None) or "video/mp4"
+        name, uri, mime = self._upload_fresh(api_key, video_id, upload_path)
         self._file_cache[cache_key] = {
-            "name": vf.name,
-            "uri": vf.uri,
+            "name": name,
+            "uri": uri,
             "mime_type": mime,
             "uploaded_at": time.time(),
         }
         self._save_cache()
-        return vf.name, vf.uri, mime
+        return name, uri, mime
 
     def delete_cached_video(self, api_key: str, video_id: str) -> None:
         if not self.delete_remote_videos:
             return
         kid = _key_id(api_key)
-        cache_key = f"{kid}::{video_id}"
-        entry = self._file_cache.pop(cache_key, None)
-        if not entry:
-            return
-        try:
-            self._get_client(api_key).files.delete(name=entry["name"])
-        except Exception:
-            pass
-        self._save_cache()
+        removed = False
+        for cache_key in (f"{kid}::{video_id}", f"{kid}::{video_id}::noaudio"):
+            entry = self._file_cache.pop(cache_key, None)
+            if not entry:
+                continue
+            removed = True
+            try:
+                self._get_client(api_key).files.delete(name=entry["name"])
+            except Exception:
+                pass
+        if removed:
+            self._save_cache()
 
     def judge(
         self,
@@ -674,21 +735,32 @@ class GoogleVideoJudge:
         from google.genai import types
 
         client = self._get_client(api_key)
-        _, uri, mime = self._ensure_uploaded(api_key, video_id, video_path)
-        t0 = time.time()
-        cfg_kwargs: dict[str, Any] = {
-            "system_instruction": WHOLE_VIDEO_SYSTEM,
-            "temperature": 0.0,
-            "max_output_tokens": self.max_tokens,
-            "response_mime_type": "application/json",
-        }
-        if self.thinking_level and self.thinking_level != "none":
-            cfg_kwargs["thinking_config"] = types.ThinkingConfig(
-                thinking_level=getattr(types.ThinkingLevel, self.thinking_level.upper())
-            )
-        resp = client.models.generate_content(
-            model=model,
-            contents=types.Content(
+        upload_path = _prepare_video_for_upload(video_id, video_path, self.strip_audio)
+        is_noaudio = upload_path != video_path
+        remote_name: str | None = None
+        if self.upload_every_request:
+            remote_name, uri, mime = self._upload_fresh(api_key, video_id, upload_path)
+        else:
+            _, uri, mime = self._ensure_uploaded(api_key, video_id, upload_path, is_noaudio=is_noaudio)
+
+        try:
+            t0 = time.time()
+            cfg_kwargs: dict[str, Any] = {
+                "system_instruction": WHOLE_VIDEO_SYSTEM,
+                "temperature": 0.0,
+                "max_output_tokens": self.max_tokens,
+                "response_mime_type": "application/json",
+            }
+            if self.thinking_level and self.thinking_level != "none":
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                    thinking_level=getattr(types.ThinkingLevel, self.thinking_level.upper())
+                )
+            if self.media_resolution in ("low", "medium", "high"):
+                cfg_kwargs["media_resolution"] = getattr(
+                    types.MediaResolution,
+                    f"MEDIA_RESOLUTION_{self.media_resolution.upper()}",
+                )
+            contents = types.Content(
                 parts=[
                     types.Part(
                         file_data=types.FileData(file_uri=uri, mime_type=mime),
@@ -696,20 +768,45 @@ class GoogleVideoJudge:
                     ),
                     types.Part(text=user_prompt),
                 ]
-            ),
-            config=types.GenerateContentConfig(**cfg_kwargs),
-        )
-        dt = time.time() - t0
-        um = getattr(resp, "usage_metadata", None)
-        meta = {
-            "latency_s": round(dt, 2),
-            "prompt_tokens": getattr(um, "prompt_token_count", None) if um else None,
-            "completion_tokens": getattr(um, "candidates_token_count", None) if um else None,
-            "thoughts_tokens": getattr(um, "thoughts_token_count", None) if um else None,
-            "total_tokens": getattr(um, "total_token_count", None) if um else None,
-            "input_mode": f"video@{self.video_fps}fps",
-        }
-        return resp.text or "", meta
+            )
+            config = types.GenerateContentConfig(**cfg_kwargs)
+            if self.use_stream:
+                parts: list[str] = []
+                um = None
+                for ch in client.models.generate_content_stream(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                ):
+                    if getattr(ch, "text", None):
+                        parts.append(ch.text)
+                    if getattr(ch, "usage_metadata", None) is not None:
+                        um = ch.usage_metadata
+                raw_text = "".join(parts)
+            else:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+                um = getattr(resp, "usage_metadata", None)
+                raw_text = resp.text or ""
+            dt = time.time() - t0
+            meta = {
+                "latency_s": round(dt, 2),
+                "prompt_tokens": getattr(um, "prompt_token_count", None) if um else None,
+                "completion_tokens": getattr(um, "candidates_token_count", None) if um else None,
+                "thoughts_tokens": getattr(um, "thoughts_token_count", None) if um else None,
+                "total_tokens": getattr(um, "total_token_count", None) if um else None,
+                "input_mode": f"video@{self.video_fps}fps{'+noaudio' if is_noaudio else ''}+{self.media_resolution}",
+            }
+            return raw_text, meta
+        finally:
+            if self.upload_every_request and remote_name:
+                try:
+                    client.files.delete(name=remote_name)
+                except Exception:
+                    pass
 
 
 class OpenAIKeyframeJudge:
@@ -1082,7 +1179,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--timeout",
         type=int,
         default=DEFAULT_GOOGLE_TIMEOUT_S,
-        help="Google API request timeout in seconds (default: 150)",
+        help="Google API request timeout in seconds (default: 300)",
+    )
+    ap.add_argument(
+        "--upload-every-request",
+        action="store_true",
+        help="Upload a fresh copy of the video for every judge request and delete it afterward",
+    )
+    ap.add_argument(
+        "--no-strip-audio",
+        action="store_true",
+        help="Keep audio track instead of losslessly remuxing video-only via ffmpeg",
+    )
+    ap.add_argument(
+        "--media-resolution",
+        choices=("low", "medium", "high", "unspecified"),
+        default=DEFAULT_MEDIA_RESOLUTION,
+        help="Google MediaResolution level (default: low)",
+    )
+    ap.add_argument(
+        "--no-stream",
+        action="store_true",
+        help="Use generate_content instead of generate_content_stream",
     )
     ap.add_argument("--hf-results-repo", default="", help="Optional HF dataset repo for auto-resume & sync")
     ap.add_argument(
@@ -1142,6 +1260,10 @@ def main(argv: list[str] | None = None) -> int:
             delete_remote_videos=args.delete_remote_videos,
             thinking_level=args.thinking_level,
             timeout_s=args.timeout,
+            upload_every_request=args.upload_every_request,
+            strip_audio=not args.no_strip_audio,
+            media_resolution=args.media_resolution,
+            use_stream=not args.no_stream,
         )
     else:
         base_url = args.base_url or os.environ.get("JUDGE_BASE_URL", "")

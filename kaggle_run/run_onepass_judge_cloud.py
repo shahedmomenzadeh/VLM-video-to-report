@@ -180,7 +180,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=("minimal", "low", "medium", "high", "none"),
         default="low",
     )
-    ap.add_argument("--timeout", type=int, default=150)
+    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--upload-every-request", action="store_true")
+    ap.add_argument("--no-strip-audio", action="store_true")
+    ap.add_argument(
+        "--media-resolution",
+        choices=("low", "medium", "high", "unspecified"),
+        default="low",
+    )
+    ap.add_argument("--no-stream", action="store_true")
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--max-attempts", type=int, default=6)
     ap.add_argument("--delete-remote-videos", action="store_true")
@@ -213,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         "--video-fps", str(args.video_fps),
         "--thinking-level", args.thinking_level,
         "--timeout", str(args.timeout),
+        "--media-resolution", args.media_resolution,
         "--max-tokens", str(args.max_tokens),
         "--max-attempts", str(args.max_attempts),
         "--hf-results-repo", args.hf_results_repo,
@@ -225,6 +234,12 @@ def main(argv: list[str] | None = None) -> int:
         judge_argv.extend(["--keys-file", args.keys_file])
     if args.delete_remote_videos:
         judge_argv.append("--delete-remote-videos")
+    if args.upload_every_request:
+        judge_argv.append("--upload-every-request")
+    if args.no_strip_audio:
+        judge_argv.append("--no-strip-audio")
+    if args.no_stream:
+        judge_argv.append("--no-stream")
 
     import whole_video_judge
 
