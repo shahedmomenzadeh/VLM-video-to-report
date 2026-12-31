@@ -174,6 +174,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--keys-file", default=None)
     ap.add_argument("--rpm", type=int, default=3)
     ap.add_argument("--rpd", type=int, default=20)
+    ap.add_argument("--rate-limit-cooldown", type=int, default=240)
+    ap.add_argument("--reset-quota", action="store_true")
     ap.add_argument("--video-fps", type=float, default=0.5)
     ap.add_argument(
         "--thinking-level",
@@ -218,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
         "--models", args.models,
         "--rpm", str(args.rpm),
         "--rpd", str(args.rpd),
+        "--rate-limit-cooldown", str(args.rate_limit_cooldown),
         "--video-fps", str(args.video_fps),
         "--thinking-level", args.thinking_level,
         "--timeout", str(args.timeout),
@@ -240,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         judge_argv.append("--no-strip-audio")
     if args.no_stream:
         judge_argv.append("--no-stream")
+    if args.reset_quota:
+        judge_argv.append("--reset-quota")
 
     import whole_video_judge
 

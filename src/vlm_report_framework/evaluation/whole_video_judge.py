@@ -50,6 +50,7 @@ DEFAULT_MAX_TOKENS = 2048
 DEFAULT_THINKING_LEVEL = "low"
 DEFAULT_GOOGLE_TIMEOUT_S = 300
 DEFAULT_MEDIA_RESOLUTION = "low"
+DEFAULT_RATE_LIMIT_COOLDOWN_S = 240
 FILE_CACHE_TTL_S = 44 * 3600  # Gemini Files API retains uploads for 48h
 HF_SYNC_FILES = (
     "whole_video_judgments.jsonl",
@@ -381,6 +382,7 @@ class QuotaWaterfall:
         rpd: int = 20,
         rpm: int = 5,
         state_path: Path | None = None,
+        rate_limit_cooldown_s: float = DEFAULT_RATE_LIMIT_COOLDOWN_S,
         clock=time.time,
         sleeper=time.sleep,
     ) -> None:
@@ -394,16 +396,21 @@ class QuotaWaterfall:
         self.rpd = int(rpd)
         self.rpm = int(rpm)
         self.state_path = state_path
+        self.rate_limit_cooldown_s = float(rate_limit_cooldown_s)
         self._clock = clock
         self._sleep = sleeper
         self._today = _quota_day()
 
+        # Active key index for upload locality when ready (switches immediately on cooldown)
+        self._active_key_idx: int = 0
         # Per-key alternating cursor so models split traffic ~50/50 under each key
         self._model_cursor: list[int] = [0] * len(self.keys)
         # Sliding 60s request timestamps per (key_idx, model)
         self._recent: dict[tuple[int, str], deque[float]] = defaultdict(deque)
         # Transient cooldown end-time per (key_idx, model)
         self._cooldown_until: dict[tuple[int, str], float] = {}
+        # Consecutive 429 strikes per (key_idx, model); 2nd strike confirms daily exhaustion
+        self._quota_strikes: dict[tuple[int, str], int] = defaultdict(int)
         # Persisted daily state: {date: {key_id: {model: {"count": int, "exhausted": bool}}}}
         self._state: dict[str, Any] = self._load_state()
 
@@ -457,8 +464,8 @@ class QuotaWaterfall:
         return key_idx, self.keys[key_idx], model
 
     def acquire(self) -> tuple[int, str, str]:
-        """Acquire (key_idx, api_key, model) alternating models within each key
-        before rolling over to the next key.
+        """Acquire (key_idx, api_key, model), preferring the active key when ready
+        and immediately switching to another ready key when in cooldown.
         """
         while True:
             # Refresh quota day rollover (midnight Pacific Time)
@@ -466,36 +473,33 @@ class QuotaWaterfall:
             if cur_day != self._today:
                 self._today = cur_day
                 self._cooldown_until.clear()
+                self._quota_strikes.clear()
 
             now = self._clock()
             any_daily_left = False
+            global_min_wait: float | None = None
+            n_k = len(self.keys)
+            n_m = len(self.models)
 
-            for key_idx in range(len(self.keys)):
+            for k_offset in range(n_k):
+                key_idx = (self._active_key_idx + k_offset) % n_k
                 live_models = [m for m in self.models if not self._is_daily_exhausted(key_idx, m)]
                 if not live_models:
                     continue
                 any_daily_left = True
 
-                # Try models starting from this key's round-robin cursor
-                n_m = len(self.models)
                 start = self._model_cursor[key_idx] % n_m
-                min_wait: float | None = None
-                for offset in range(n_m):
-                    m_pos = (start + offset) % n_m
+                for m_offset in range(n_m):
+                    m_pos = (start + m_offset) % n_m
                     model = self.models[m_pos]
                     if self._is_daily_exhausted(key_idx, model):
                         continue
                     wait = self._wait_time_for_slot(key_idx, model, now)
                     if wait <= 0.0:
+                        self._active_key_idx = key_idx
                         self._model_cursor[key_idx] = (m_pos + 1) % n_m
                         return self._reserve(key_idx, model, now)
-                    min_wait = wait if min_wait is None else min(min_wait, wait)
-
-                # All live models on this key are only in short RPM cooldown:
-                # wait here to preserve file-upload locality on this key!
-                if min_wait is not None:
-                    self._sleep(min(min_wait, 65.0))
-                    break
+                    global_min_wait = wait if global_min_wait is None else min(global_min_wait, wait)
 
             if not any_daily_left:
                 raise AllQuotasExhausted(
@@ -503,32 +507,92 @@ class QuotaWaterfall:
                     f"exhausted for quota date {self._today}."
                 )
 
+            if global_min_wait is not None:
+                self._sleep(min(global_min_wait, 65.0))
+
+    def report_success(self, key_idx: int, model: str) -> None:
+        """Reset 429 strike counter after a successful request."""
+        self._quota_strikes[(key_idx, model)] = 0
+
+    def reset_today_exhausted(self) -> int:
+        """Clear persisted daily exhausted flags for today where count < rpd."""
+        day = self._state.get(self._today, {})
+        reset_n = 0
+        for krec in day.values():
+            if not isinstance(krec, dict):
+                continue
+            for rec in krec.values():
+                if not isinstance(rec, dict):
+                    continue
+                cnt = int(rec.get("count", 0))
+                if rec.get("exhausted") and (self.rpd <= 0 or cnt < self.rpd):
+                    rec["exhausted"] = False
+                    reset_n += 1
+        if reset_n:
+            self._save_state()
+        return reset_n
+
     def report_error(self, key_idx: int, model: str, exc: Exception) -> str:
         """Classify API error and update cooldown / daily exhaustion state.
 
-        Returns 'daily', 'rpm', 'transient', or 'other'.
+        Uses 2-strike confirmation on 429s: strike 1 cools down for
+        rate_limit_cooldown_s (default 240s) and immediately switches keys;
+        strike 2 confirms daily exhaustion.
+
+        Returns 'daily', '429-wait', 'rpm', 'transient', or 'other'.
         """
         msg = str(exc).lower()
         now = self._clock()
+        m_delay = re.search(r"retrydelay[^0-9]*(\d+)s", msg) or re.search(r"retry in (\d+)s", msg)
+        parsed_delay = float(m_delay.group(1)) if m_delay else 0.0
+
+        is_billing = (
+            ("insufficient" in msg and ("credit" in msg or "balance" in msg))
+            or "402" in msg
+        )
+        if is_billing:
+            rec = self._slot_record(key_idx, model)
+            rec["exhausted"] = True
+            self._save_state()
+            return "daily"
+
+        # Non-billing failures do not consume local RPD count
+        rec = self._slot_record(key_idx, model)
+        rec["count"] = max(0, int(rec.get("count", 0)) - 1)
+        self._save_state()
+
+        is_per_minute = (
+            "per minute" in msg
+            or "perminute" in msg
+            or "tokens per minute" in msg
+            or "tpm" in msg
+        )
+        if is_per_minute:
+            cd = max(65.0, min(parsed_delay, 180.0)) if parsed_delay > 0 else 65.0
+            self._cooldown_until[(key_idx, model)] = now + cd
+            return "rpm"
+
         is_quota = (
             "429" in msg
             or "resource_exhausted" in msg
             or "quota" in msg
             or "rate" in msg
             or "limit" in msg
+            or "per day" in msg
+            or "perday" in msg
+            or "daily" in msg
+            or "rpd" in msg
         )
-        is_per_minute = "per minute" in msg or "perminute" in msg
-        is_daily = (
-            (not is_per_minute)
-            and (
-                "per day" in msg
-                or "perday" in msg
-                or "daily" in msg
-                or "rpd" in msg
-            )
-        ) or (
-            "insufficient" in msg and ("credit" in msg or "balance" in msg)
-        ) or "402" in msg
+        if is_quota:
+            strikes = self._quota_strikes[(key_idx, model)] + 1
+            self._quota_strikes[(key_idx, model)] = strikes
+            if strikes < 2:
+                self._cooldown_until[(key_idx, model)] = now + self.rate_limit_cooldown_s
+                return "429-wait"
+            rec["exhausted"] = True
+            self._save_state()
+            return "daily"
+
         is_transient = (
             "503" in msg
             or "504" in msg
@@ -538,18 +602,6 @@ class QuotaWaterfall:
             or "timeout" in msg
             or "server disconnected" in msg
         )
-        if is_daily:
-            rec = self._slot_record(key_idx, model)
-            rec["exhausted"] = True
-            self._save_state()
-            return "daily"
-        # Non-daily failures do not consume local RPD count
-        rec = self._slot_record(key_idx, model)
-        rec["count"] = max(0, int(rec.get("count", 0)) - 1)
-        self._save_state()
-        if is_quota:
-            self._cooldown_until[(key_idx, model)] = now + 65.0
-            return "rpm"
         if is_transient:
             self._cooldown_until[(key_idx, model)] = now + 20.0
             return "transient"
@@ -1215,6 +1267,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     ap.add_argument("--rpm", type=int, default=None, help="requests/min per (key, model) (default: 5 google, 0 openai)")
     ap.add_argument("--rpd", type=int, default=None, help="requests/day per (key, model) (default: 20 google, 0 openai)")
+    ap.add_argument(
+        "--rate-limit-cooldown",
+        type=int,
+        default=DEFAULT_RATE_LIMIT_COOLDOWN_S,
+        help="seconds to wait before re-testing a 429 slot before marking daily exhausted (default: 240)",
+    )
+    ap.add_argument(
+        "--reset-quota",
+        action="store_true",
+        help="clear persisted daily exhausted flags for today (where count < rpd) before starting",
+    )
     ap.add_argument("--no-timeline-anchor", action="store_true")
     ap.add_argument("--delete-remote-videos", action="store_true")
     ap.add_argument("--max-attempts", type=int, default=3, help="retries per report across waterfall slots")
@@ -1291,7 +1354,11 @@ def main(argv: list[str] | None = None) -> int:
         rpd=rpd,
         rpm=rpm,
         state_path=run_dir / "quota_state.json",
+        rate_limit_cooldown_s=args.rate_limit_cooldown,
     )
+    if args.reset_quota:
+        n_reset = waterfall.reset_today_exhausted()
+        print(f">>> [quota] reset {n_reset} exhausted flag(s) for {waterfall._today} (where count < {rpd})", flush=True)
 
     completed = load_completed(jpath)
     # Video-outer loop maximizes Files API upload reuse & keyframe cache hits!
@@ -1349,12 +1416,19 @@ def main(argv: list[str] | None = None) -> int:
 
             last_err = ""
             saved = False
-            for attempt in range(1, max(1, args.max_attempts) + 1):
+            non_quota_fails = 0
+            quota_fails = 0
+            max_non_quota = max(1, args.max_attempts)
+            max_quota_fails = max(12, len(keys) * len(models) * 3)
+            attempt = 0
+            while non_quota_fails < max_non_quota and quota_fails < max_quota_fails:
+                attempt += 1
                 key_idx, api_key, model = waterfall.acquire()
                 cur_key_used = api_key
                 try:
                     raw, meta = backend.judge(api_key, model, vid, video_path, user_prompt)
                     parsed = parse_judge_scores(raw)
+                    waterfall.report_success(key_idx, model)
                     row = {
                         "video_id": vid,
                         "tag": tag,
@@ -1391,9 +1465,18 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001
                     last_err = str(exc)[:300]
                     kind = waterfall.report_error(key_idx, model, exc)
+                    if kind in ("429-wait", "rpm", "daily"):
+                        quota_fails += 1
+                    else:
+                        non_quota_fails += 1
+                    extra = ""
+                    if kind == "429-wait":
+                        extra = f" [cooling {int(args.rate_limit_cooldown)}s & switching]"
+                    elif kind == "daily":
+                        extra = " [confirmed daily exhausted after retry]"
                     print(
                         f"  [{idx}/{len(tasks)}] WARN ({kind}) attempt={attempt} "
-                        f"{vid} {tag}.{setting} model={model} k={key_idx}: {last_err[:120]}",
+                        f"{vid} {tag}.{setting} model={model} k={key_idx}{extra}: {last_err[:120]}",
                         flush=True,
                     )
             if not saved:
